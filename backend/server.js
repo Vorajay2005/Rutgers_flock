@@ -100,6 +100,14 @@ app.post('/api/memories', (req, res) => {
   res.status(201).json(db.prepare('SELECT * FROM memories WHERE id=?').get(r.lastInsertRowid));
 });
 
-app.use(express.static(path.join(__dirname, '..', 'Frontend')));
+// ---- The single app: site/ is the frontend; its data is read live from data/ ----
+// Only these data files are exposed (not the validator scripts).
+// Tells the page the memories API is available (build_site.py writes {"api": false} for static hosting).
+app.get('/data/mode.json', (_req, res) => res.set('Cache-Control', 'no-store').json({ api: true }));
+for (const f of ['buildings.csv', 'events.csv', 'site_images.csv', 'site_history.csv', 'news.csv', 'memories.json']) {
+  app.get('/data/' + f, (_req, res) => res.sendFile(path.join(DATA_DIR, f), { headers: { 'Cache-Control': 'no-store' } }));
+}
+app.use('/data/images', express.static(path.join(DATA_DIR, 'images')));
+app.use(express.static(path.join(__dirname, '..', 'site')));
 const port = process.env.PORT || 8000;
 app.listen(port, () => console.log(`http://localhost:${port}`));
