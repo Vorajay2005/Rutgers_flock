@@ -48,7 +48,8 @@ function loadBlocklist(file) {
   } catch { return []; }
 }
 
-const OPENAI_URL = 'https://api.openai.com/v1/moderations';
+// OPENAI_MODERATION_URL only exists so tests can point at a deliberately slow fake service.
+const OPENAI_URL = process.env.OPENAI_MODERATION_URL || 'https://api.openai.com/v1/moderations';
 const OPENAI_MODEL = 'omni-moderation-latest';
 const BORDER_SCORE = 0.25; // a category this likely (but not flagged) sends the item to review with a flag
 function categoryToGuideline(cat) {
@@ -61,6 +62,9 @@ function categoryToGuideline(cat) {
   if (cat.startsWith('illicit')) return 'illegal';
   return 'abusive';
 }
+// Every call has a hard timeout. If OpenAI is slow or down, the check counts as "unavailable": the post is
+// still saved, but held as pending for a person (never published, never failed). Worst case for a post with
+// 3 photos is about 8 s + 3 x 15 s, well inside the function's time limit.
 async function openaiModerate(input, apiKey, timeoutMs = 8000) {
   const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), timeoutMs);
   try {

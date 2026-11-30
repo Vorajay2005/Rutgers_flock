@@ -9,7 +9,6 @@
 // site_name, when_text, display_name, status ('approved' | 'pending' | 'rejected'),
 // reported (bool), report_count, flags (array of strings), photos (array of {key, flags}),
 // owner_hash (sha256 of the submitter's private token), source ('legacy' | 'seed' | 'form').
-import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -17,6 +16,7 @@ const parseJSON = (s, d) => { try { return s ? JSON.parse(s) : d; } catch { retu
 
 // ---------------------------------------------------------------- local ----
 export function localStore({ dbFile, uploadDir, seedFile }) {
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite'); // loaded only when the local store is used
   fs.mkdirSync(uploadDir, { recursive: true });
   const db = new DatabaseSync(dbFile);
   db.exec(`CREATE TABLE IF NOT EXISTS memories(
@@ -155,6 +155,9 @@ export function createStore(dir, seedFile) {
   const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_BUCKET } = process.env;
   if (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) {
     return supabaseStore({ url: SUPABASE_URL, key: SUPABASE_SERVICE_ROLE_KEY, bucket: SUPABASE_BUCKET || 'memory-photos' });
+  }
+  if (process.env.VERCEL) {
+    throw new Error('On Vercel, memories need hosted storage: set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (local files cannot be saved there).');
   }
   return localStore({ dbFile: path.join(dir, 'memories.db'), uploadDir: path.join(dir, 'uploads'), seedFile });
 }

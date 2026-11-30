@@ -18,8 +18,10 @@ create table if not exists memories (
   photos jsonb not null default '[]',  -- [{key,width,height,flags}]
   owner_hash text,
   source text not null default 'form',
-  reviewed_at timestamptz
+  reviewed_at timestamptz,
+  import_key text unique               -- set only by backend/scripts/import-memories.js, so re-running it adds no duplicates
 );
+alter table memories add column if not exists import_key text unique;   -- for projects created before this column existed
 create index if not exists memories_public on memories (status, reported);
 
 create table if not exists moderation_log (
@@ -34,6 +36,19 @@ create table if not exists moderation_log (
 alter table memories enable row level security;
 alter table moderation_log enable row level security;
 
--- Private bucket: photos are only ever served through the server, which checks approval first.
-insert into storage.buckets (id, name, public) values ('memory-photos', 'memory-photos', false)
-on conflict (id) do nothing;
+-- Photo bucket: PRIVATE.
+--   public = false        -> there are no public URLs; Storage only serves files to requests that carry the
+--                            service_role key, which exists only on the server.
+--   file_size_limit 5 MB  -> the server re-encodes every photo to WebP (usually well under 1 MB).
+--   allowed_mime_types    -> the server only ever uploads image/webp.
+-- No storage policies are created, so the anon and authenticated roles can neither list nor read objects.
+-- Visitors only see photos through the app's /api/photos/:id/:n route, which checks on every request that the
+-- memory is approved and not reported (or that the caller is the submitter or a logged-in admin).
+-- File names are random UUIDs (e.g. 3f0c...e91a.webp), so they can't be guessed either.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('memory-photos', 'memory-photos', false, 5242880, array['image/webp'])
+on conflict (id) do update
+  set public = false, file_size_limit = 5242880, allowed_mime_types = array['image/webp'];
+
+-- Check (should return public = false):
+-- select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'memory-photos';

@@ -19,7 +19,8 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, '..', 'data');
-const SITE_DIR = path.join(__dirname, '..', 'site');
+// The website folder is site/ in the project and public/ in the Vercel copy.
+const SITE_DIR = [path.join(__dirname, '..', 'site'), path.join(__dirname, '..', 'public')].find(d => fs.existsSync(path.join(d, 'index.html'))) || path.join(__dirname, '..', 'site');
 // LOCAL_STORE_DIR lets tests use a copy of the database; normally the files live in backend/.
 const store = createStore(process.env.LOCAL_STORE_DIR || __dirname, path.join(DATA_DIR, 'memories.json'));
 const mod = createModerator({ blocklistFile: path.join(__dirname, 'moderation', 'blocklist.txt') });
@@ -183,7 +184,9 @@ app.post('/api/memories', (req, res, next) => {
       display_name: display, status, flags: allFlags, photos: saved, owner_hash: hashToken(token), source: 'form' });
     if (goLive) { await store.update(m.id, { reviewed_at: new Date().toISOString() }); logAuto('auto-approve', 'passed AI text and photo checks', m.id); }
     else logAuto(allFlags.length ? 'auto-pending-flagged' : 'auto-pending', allFlags.join('; ') || null, m.id);
-    res.status(201).json({ id: m.id, token, status, memory: publicView(m, goLive ? null : token) });
+    // If a moderation service was slow or down, say so: the post is safe, just waiting for a person.
+    const note = !goLive && allFlags.some(f => /unavailable/.test(f)) ? 'check-slow' : undefined;
+    res.status(201).json({ id: m.id, token, status, note, memory: publicView(m, goLive ? null : token) });
   } catch (e) { next(e); }
 });
 
@@ -265,6 +268,7 @@ app.post('/api/admin/memories/:id/:action', noindex, express.json({ limit: '2kb'
 // ---------- the site: site/ is the frontend; its data is read live from data/ ----------
 app.get('/data/mode.json', (_req, res) => res.set('Cache-Control', 'no-store').json({ api: true }));
 for (const f of ['buildings.csv', 'events.csv', 'site_images.csv', 'site_history.csv', 'news.csv', 'perspectives.csv', 'tips.csv', 'site_links.csv']) {
+  if (!fs.existsSync(path.join(DATA_DIR, f))) continue; // not in this copy: served from the site folder instead
   app.get('/data/' + f, (_req, res) => res.sendFile(path.join(DATA_DIR, f), { headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/csv; charset=utf-8' } }));
 }
 app.use('/data/images', express.static(path.join(DATA_DIR, 'images')));
@@ -275,10 +279,12 @@ app.use(express.static(SITE_DIR));
 // Errors: log the message server-side, never leak details to the browser.
 app.use((err, _req, res, _next) => { console.error('error:', err?.message || err); res.status(500).json({ error: 'Something went wrong on our side. Please try again.' }); });
 
-const port = Number(env.PORT) || 8000;
-app.listen(port, () => {
-  console.log(`http://localhost:${port}`);
-  console.log(`storage: ${store.kind} | text check: ${mod.textService} | image check: ${mod.imageService}`);
-  console.log(`bot check: ${env.TURNSTILE_SECRET_KEY ? 'Turnstile on' : 'off (TURNSTILE_SECRET_KEY not set)'} | admin: ${env.ADMIN_PASSWORD ? 'on at /admin' : 'off (ADMIN_PASSWORD not set)'} | ${RATE_PER_HOUR} submissions per hour`);
-  console.log(`auto-approve: ${AUTO_APPROVE ? 'ON (memories that pass the AI checks go live at once)' : (/^(1|true|yes)$/i.test(env.AUTO_APPROVE || '') ? 'requested but OFF: needs OPENAI_API_KEY' : 'off (every memory waits for /admin)')}`);
-});
+// On Vercel this file is loaded by api/index.js as a serverless function, so it must not call listen().
+if (!env.VERCEL) {
+  const port = Number(env.PORT) || 8000;
+  app.listen(port, () => {
+    console.log(`http://localhost:${port}`);
+    console.log(`storage: ${store.kind} | text check: ${mod.textService} | image check: ${mod.imageService}`);
+  });
+}
+export default app;
