@@ -1,0 +1,5 @@
+# Project blocklist: extra words or phrases to reject in memories, one per line (case-insensitive,
+# whole words). Lines starting with # are ignored. The server also uses the maintained "obscenity"
+# English dataset (profanity and slurs), contact-detail detection and threat patterns, so only add
+# terms here that those miss (for example local slurs or names of people being targeted).
+# Restart the server after editing.

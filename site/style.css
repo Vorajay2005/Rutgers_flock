@@ -237,3 +237,48 @@ h1 em{font-style:italic;font-weight:500;color:var(--scarlet)}
 
 /* the hidden attribute always wins over display rules above */
 [hidden]{display:none!important}
+
+/* ---------- memory form v2 ---------- */
+.sprites{position:absolute;width:0;height:0;overflow:hidden}
+.addmem fieldset.place{display:flex;flex-direction:column;gap:6px;border:1.2px solid var(--line);border-radius:8px;padding:8px 10px}
+.addmem fieldset.place legend{font:500 10.5px var(--f-mono);letter-spacing:.1em;text-transform:uppercase;padding:0 4px}
+.addmem .radio,.addmem .check{flex-direction:row;align-items:center;gap:8px;font:400 15px var(--f-body);letter-spacing:0;text-transform:none;min-height:36px}
+.addmem .check{align-items:flex-start}
+.addmem .radio input,.addmem .check input{width:20px;height:20px;accent-color:var(--scarlet);flex:none;margin:0}
+.addmem .check input{margin-top:2px}
+.addmem select{font:400 15px var(--f-body);padding:8px;border:1.5px solid var(--ink);border-radius:6px;background:#fff;max-width:100%}
+.addmem input[type=file]{font:400 13px var(--f-body);text-transform:none;letter-spacing:0}
+.count{align-self:flex-end;font:400 11px var(--f-mono);color:var(--ink-2);text-transform:none;letter-spacing:0}
+.previews{display:flex;gap:6px;flex-wrap:wrap}
+.previews img{width:72px;height:72px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}
+.hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
+.guidelines{background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:14px}
+.guidelines summary{cursor:pointer;font:500 12px var(--f-mono);letter-spacing:.08em;text-transform:uppercase}
+.guidelines ul{margin:4px 0;padding-left:18px}
+.guidelines p{margin:6px 0}
+.memmsg{margin:0;font-size:14.5px;line-height:1.4;min-height:1.2em}
+.memmsg.ok{color:#3f7a2a;font-weight:500}
+.memmsg.err{color:var(--scarlet-d)}
+.memstatic{margin:0;font-size:14px;background:#fff3cd;border:1px solid #e0c36a;border-radius:6px;padding:6px 8px}
+.addmem button[type=submit]{min-height:44px}
+.addmem button[type=submit]:disabled{opacity:.6;cursor:progress}
+.daff.mine svg{opacity:.75;filter:drop-shadow(0 0 0 #000) drop-shadow(0 0 3px #f2c230)}
+.badge-pending{margin:0 0 4px;font:500 11px var(--f-mono);color:#7a5200;background:#fff3cd;border-radius:4px;padding:2px 6px}
+.memmeta{margin:2px 0 4px;font:400 11.5px var(--f-mono);color:var(--ink-2)}
+.memphoto{display:block;width:100%;height:auto;border-radius:6px;margin:6px 0}
+.mempop .report{margin-top:6px;min-height:36px;font:500 12px var(--f-mono);border:1.2px solid var(--ink);border-radius:999px;background:#fff;padding:4px 12px;cursor:pointer}
+@media (max-width:700px){
+  .addmem input,.addmem textarea,.addmem select{font-size:16px} /* stops iOS zooming into fields */
+  #year,.h-slider input{height:32px}                               /* bigger touch target for sliders */
+  .tools button{min-height:40px}
+}
+@media (max-width:700px){.timeline,#year{scroll-margin-bottom:72px}}
+/* phones: let the page grow with its content (a fixed-height body squashed the map column under the footer) */
+@media (max-width:700px){html,body{height:auto}body>*{flex-shrink:0}}
+.movepin{align-self:flex-start;font:500 12px var(--f-mono);border:1.2px solid var(--ink);border-radius:999px;background:#fff;padding:6px 12px;min-height:36px;cursor:pointer}
+/* visitor photos in a site's panel */
+.sharedsec{margin-top:4px}
+.photos.shared .photo{border-style:dashed}
+.photos.shared .report{margin-top:6px;min-height:34px;font:500 11.5px var(--f-mono);border:1.2px solid var(--ink);border-radius:999px;background:#fff;padding:4px 12px;cursor:pointer}
+.addphoto{margin-top:10px;width:100%;min-height:44px;font:500 12.5px var(--f-mono);border:1.5px solid var(--ink);border-radius:999px;background:var(--gold);cursor:pointer;box-shadow:2px 2px 0 var(--ink)}
+.memnote{margin:0;font-size:13px;color:var(--ink-2)}

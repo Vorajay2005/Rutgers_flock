@@ -113,18 +113,83 @@ Then restart `npm start` (or reload the page in the static option). `build_site.
 - Summaries are written in our own words. Many dates come from a single source, so check the `notes` column in the CSVs before relying on a date.
 - The old `Frontend/` folder is no longer used by the server. Its memories list was copied to `data/memories.json`.
 
-## Memories: privacy and future uploads
+## Memories: sharing, storage and moderation
 
-The "Add a memory" form saves only the title, text and map point you enter. A notice on the form says that memories are public and asks people not to include personal details about anyone.
+People can add a memory with:
+- a place (a map click or a site picked from a list);
+- where and when;
+- a description of up to 1000 characters;
+- up to 3 photos (JPG, PNG or WebP, 5 MB each);
+- an optional display name (shown as "Anonymous" if left blank);
+- a required consent box.
 
-Photo or audio uploads are **not** supported. Adding them would need at least:
+No email, phone or account is collected.
 
-- **Storage:** a place for the files outside the database, such as object storage or a disk volume. It would also need size and type limits (re-encoding images, stripping EXIF location data, a cap on audio length) and a backup and deletion plan.
-- **Moderation:** new uploads held for review before they appear, a way for visitors to report content, a removal process, and someone responsible for doing it. Automated checks can help but don't replace review.
-- **Consent:**
-  - The uploader confirms they own or have the right to share the file.
-  - Anyone identifiable in a photo or recording must have agreed to it being shared.
-  - Uploaders need a clear license choice for what they share.
-  - They need a way to withdraw a memory later.
-  - People under 18 need extra care.
-- **Accessibility and abuse:** captions or transcripts for audio, alt text for photos, rate limiting, and spam protection.
+**Visitor photos of a site:** each site's panel has a "+ Add your photo or memory of this place" button, which opens the form with that site picked. Once a memory tied to a site is approved, its photos appear in that site's panel under "Photos shared by visitors". They're labelled with the year, the display name and "shared by a visitor (not openly licensed)", and each has a Report button. Archival photos stay in "All photos".
+
+**Automatic approval (`AUTO_APPROVE=true`, needs `OPENAI_API_KEY`):** a memory goes live immediately when the OpenAI check ran on its text and on every photo and nothing was flagged. Everything else still waits at `/admin`: posts with links, addresses, possible minors, borderline scores, or any post where the check couldn't run. With `AUTO_APPROVE` off, **nothing is public until it is approved.** Every new memory is saved as *pending*. The person who posted it sees it marked "Pending review", because their browser keeps a private token for it. Nobody else sees it until you approve it at `/admin`.
+
+### Checks before anything is saved (server side)
+- **Rate limit:** 3 posts per hour per visitor (`RATE_LIMIT_PER_HOUR`). Visitors are counted by a hashed IP address that's kept in memory only, never on disk.
+- **Honeypot field.**
+- **Cloudflare Turnstile** "I am human" check, when its keys are set.
+- **Text:**
+  - Emails and phone numbers are rejected.
+  - Profanity and slurs are rejected, using the maintained `obscenity` list plus `backend/moderation/blocklist.txt`.
+  - Threat phrases are rejected.
+  - With `OPENAI_API_KEY` set, the OpenAI moderation endpoint also checks hate, harassment, sexual, violence and self-harm content.
+  - Borderline posts (links, street addresses, sensitive words, possible minors, lower-confidence API scores) are kept as pending with a flag for you.
+  - Rejection messages name the guideline and never repeat the text.
+- **Photos:**
+  - The file type is checked from the file's contents, not its name.
+  - The image is decoded, re-encoded as WebP, resized to at most 1600 px wide, and stripped of all EXIF/GPS metadata. Anything else is rejected.
+  - With `OPENAI_API_KEY` set, photos flagged for sexual, violent, hateful or self-harm content are rejected.
+  - With no key, or if the service is down, photos are kept pending and flagged "not machine-checked".
+- **Report button:** "Report this memory" is on every public memory. It hides the memory right away until you review it.
+- **Moderation log:** records the time, action, reason and who did it (`auto`, `admin` or `public`). It never records IP addresses.
+
+### Storage
+- **Locally** (the default): `backend/memories.db` (SQLite) holds the memories and log, and `backend/uploads/` holds the photos. Both are git-ignored.
+  - The original memories were kept as they were and marked *approved*.
+  - The memories that used to come straight from `data/memories.json` were imported once (duplicates skipped).
+  - The static read-only copy still shows `data/memories.json`.
+- **Hosted:** Supabase (Postgres plus a private Storage bucket) is used when `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are set.
+  - The tables are in `backend/supabase/schema.sql`.
+  - `backend/scripts/migrate-to-supabase.js` copies local memories and photos across.
+  - Photos are never public files. The server checks the approval status before sending one.
+
+### Settings (environment variables)
+Copy `backend/.env.example` to `backend/.env`; `start.sh` and `npm start` load it. Secrets stay on the server, and only `TURNSTILE_SITE_KEY` reaches the browser.
+
+| Variable | Needed for |
+|---|---|
+| `ADMIN_PASSWORD` | `/admin` (off when unset) |
+| `SESSION_SECRET` | signing the admin login cookie (if unset, a random one means logins end on restart) |
+| `OPENAI_API_KEY` | automated text and photo moderation (optional; without it, local text checks only and every photo flagged) |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | the bot check (skipped when the secret is unset) |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_BUCKET` | hosted storage (local files when unset) |
+| `AUTO_APPROVE` | `true` publishes posts that pass the AI checks without waiting for you |
+| `RATE_LIMIT_PER_HOUR` | posts per visitor per hour (default 3) |
+| `TRUST_PROXY` | real client addresses behind a proxy |
+
+### Reviewing
+Open `/admin`, log in with `ADMIN_PASSWORD` (5 tries per 15 minutes), and use the tabs:
+- **All waiting**, **Flagged** and **Reported** list items to decide on. Each has **Approve**, **Reject** and **Delete**, plus **Remove this photo** for single photos.
+- **Recently decided** and **Log** show past decisions.
+
+The page works on a phone and is marked `noindex`.
+
+### Tests
+```bash
+cd backend
+# throwaway copy of the database, so tests never touch the real one
+mkdir -p /tmp/tom-test && cp memories.db /tmp/tom-test/
+LOCAL_STORE_DIR=/tmp/tom-test PORT=8020 ADMIN_PASSWORD=test-pass SESSION_SECRET=x RATE_LIMIT_PER_HOUR=50 npm start &
+BASE=http://localhost:8020 ADMIN_PASSWORD=test-pass node tests/api-test.mjs
+# rate limit (needs a server with RATE_LIMIT_PER_HOUR=3)
+BASE=http://localhost:8021 node tests/api-test.mjs ratelimit
+```
+
+### Removed sites
+
+Sites taken out of the data are backed up in `data/removed/` (a `removed_YYYYMMDD.csv` with every removed row, plus their photos), which the site never loads. Run `python3 data/removed/restore.py data/removed/removed_YYYYMMDD.csv` to put them back, then run the validators.

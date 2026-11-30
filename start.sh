@@ -20,8 +20,8 @@ fail() { printf '\033[1;31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 command -v node >/dev/null 2>&1 || fail "Node.js is not installed. Get it from https://nodejs.org (version 22 or newer)."
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
 NODE_MINOR="$(node -p 'process.versions.node.split(".")[1]')"
-if [ "$NODE_MAJOR" -lt 22 ] || { [ "$NODE_MAJOR" -eq 22 ] && [ "$NODE_MINOR" -lt 5 ]; }; then
-  fail "Node $(node -v) is too old. Please install Node 22.5 or newer."
+if [ "$NODE_MAJOR" -lt 22 ] || { [ "$NODE_MAJOR" -eq 22 ] && [ "$NODE_MINOR" -lt 9 ]; }; then
+  fail "Node $(node -v) is too old. Please install Node 22.9 or newer."
 fi
 say "Node $(node -v)"
 
@@ -35,16 +35,7 @@ fi
 if [ "${SKIP_CHECKS:-0}" != "1" ]; then
   if command -v python3 >/dev/null 2>&1; then
     say "Checking data…"
-    python3 -I data/check_buildings.py data/buildings.csv data/images | tail -1 \
-      || fail "buildings.csv has errors. Run: python3 data/check_buildings.py data/buildings.csv data/images"
-    python3 -I data/check_events.py data/events.csv data/buildings.csv | tail -1 \
-      || fail "events.csv has errors. Run: python3 data/check_events.py data/events.csv data/buildings.csv"
-    python3 -I data/check_site_history.py data/site_history.csv data/buildings.csv data/site_images.csv | tail -1 \
-      || fail "site_history.csv has errors. Run: python3 data/check_site_history.py"
-    python3 -I data/check_news.py data/news.csv data/buildings.csv | tail -1 \
-      || fail "news.csv has errors. Run: python3 data/check_news.py data/news.csv data/buildings.csv"
-    python3 -I data/check_site_extras.py data | tail -1 \
-      || fail "perspectives/tips/site_links have errors. Run: python3 data/check_site_extras.py"
+    data/run_checks.sh || fail "The data has errors (see above). Fix them, or run with SKIP_CHECKS=1."
   else
     say "python3 not found, skipping data checks"
   fi
@@ -65,7 +56,7 @@ for _ in $(seq 1 20); do lsof -ti "tcp:${PORT}" -sTCP:LISTEN >/dev/null 2>&1 || 
 
 # 5. Start the server and stop it cleanly on Ctrl+C
 say "Starting the app…"
-(cd backend && PORT="$PORT" exec node --no-warnings server.js) &
+(cd backend && PORT="$PORT" exec node --no-warnings --env-file-if-exists=.env server.js) &
 SERVER_PID=$!
 trap 'echo; say "Stopping…"; kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true; exit 0' INT TERM
 

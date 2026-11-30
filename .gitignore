@@ -1,0 +1,8 @@
+# secrets and local data
+.env
+backend/.env
+backend/uploads/
+backend/memories.db
+backend/memories.db-*
+node_modules/
+.DS_Store

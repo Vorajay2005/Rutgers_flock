@@ -174,10 +174,10 @@ function photoFigure(img, name, note) {
   if (note) fig.append(el('p', { className: 'ph-note', text: note }));
   const im = el('img', { alt: `${name}${img.year ? ', ' + img.year : ''}`, loading: 'lazy' });
   im.addEventListener('error', () => {
-    console.warn(`Image missing or failed to load: data/images/${img.file}`);
+    console.warn(`Image missing or failed to load: ${img.url || 'data/images/' + img.file}`);
     im.replaceWith(el('div', { className: 'placeholder', text: 'Image unavailable' }));
   }, { once: true });
-  im.src = 'data/images/' + encodeURIComponent(img.file);
+  im.src = img.url ? (safeUrl(img.url) || '') : 'data/images/' + encodeURIComponent(img.file);
   const cap = el('figcaption', {},
     img.caption ? el('span', { className: 'ph-cap', text: img.caption }) : null,
     el('span', { className: 'ph-year', text: img.year ? `Photo year: ${img.year}` : 'Photo year: unknown' }),
@@ -408,6 +408,31 @@ function renderPanel() {
   photos.forEach(p => photoBox.append(photoFigure(p, b.name)));
   gallery.append(photos.length ? photoBox : el('p', { className: 'muted', text: 'No photos yet.' }));
 
+  // Photos shared by visitors (approved memories tied to this site)
+  const shared = communityBySite.get(b.name) || [];
+  const sharedBox = el('div', { className: 'photos shared' });
+  shared.forEach(m => m.photos.forEach((u, i) => {
+    const fig = photoFigure({ file: null, url: u, year: toYear(m.when), credit: m.display_name || 'Anonymous', caption: m.description,
+      license: 'Shared by a visitor (not openly licensed)', page: 'guidelines.html' }, b.name);
+    const rep = el('button', { type: 'button', className: 'report', text: 'Report this photo' });
+    const out = el('span', { className: 'memmeta', role: 'status' });
+    rep.addEventListener('click', async () => {
+      if (!confirm('Report this photo to the moderators? It will be hidden until they review it.')) return;
+      rep.disabled = true;
+      const res = await reportMemory(m.id);
+      out.textContent = res.message;
+      if (res.ok) setTimeout(renderPanel, 1200); else rep.disabled = false;
+    });
+    if (i === 0) fig.append(rep, out);
+    sharedBox.append(fig);
+  }));
+  const addPhoto = el('button', { type: 'button', className: 'addphoto', text: '+ Add your photo or memory of this place' });
+  addPhoto.addEventListener('click', () => openMemoryFormFor(b));
+  const sharedSection = el('section', { className: 'sharedsec' },
+    el('h3', { className: 'sub', text: `Photos shared by visitors (${shared.reduce((a, m) => a + m.photos.length, 0)})` }),
+    shared.length ? sharedBox : el('p', { className: 'muted', text: 'No visitor photos yet. Be the first!' }),
+    serverAvailable && b.lat != null ? addPhoto : null);
+
   panelBody.replaceChildren(
     close,
     el('p', { className: 'campus', text: `${b.campus || 'Campus unknown'} · ${b.type}${b.featured ? ' · ★ featured' : ''}` }),
@@ -419,6 +444,7 @@ function renderPanel() {
     loc,
     historyWidget(b, bEvents),
     gallery,
+    sharedSection,
     ...extraSections(b),
   );
 }
@@ -454,6 +480,7 @@ handle.addEventListener('click', () => openSheet(sidebar.classList.contains('col
 function renderMissing() {
   const missing = buildings.filter(b => b.lat == null || b.lng == null);
   document.getElementById('missingCount').textContent = String(missing.length);
+  document.getElementById('missing').hidden = missing.length === 0; // nothing to report: hide the box
   document.getElementById('missingList').replaceChildren(...missing.map(b => el('li', { text: b.name })));
 }
 
@@ -465,58 +492,176 @@ function renderAll() {
 }
 
 // ---------- memories (daffodils) ----------
-// Loaded from data/memories.json plus, when the Node server is running, the
-// memories people have added (GET /api/memories). New ones are saved with POST.
+// With the Node server: approved memories come from GET /api/memories (pending, rejected and reported ones
+// are never returned). Your own submissions are remembered in this browser (id + private token) so you
+// can see them marked "Pending review". Static copy (no server): the old data/memories.json is shown read-only.
+// All memory text is inserted with textContent, never as HTML.
 const memLayer = L.layerGroup().addTo(map);
-const memSeen = new Set();
-let memCount = 0;
+const memMarkers = new Map(); // key -> marker
+let memCount = 0, serverAvailable = false, memConfig = null;
+const MINE_KEY = 'tom.myMemories';
 const daffIcon = (extra = '') => L.divIcon({
   className: 'daff ' + extra, html: '<svg viewBox="0 0 100 100"><use href="#daffodil"/></svg>',
   iconSize: [40, 40], iconAnchor: [20, 36], popupAnchor: [0, -30],
 });
-function addMemoryMarker(m) {
-  const lat = Number(m.lat), lng = Number(m.lng);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !m.title) return;
-  const key = `${String(m.title).trim()}|${lat.toFixed(5)}|${lng.toFixed(5)}`;
-  if (memSeen.has(key)) return; // same memory in both the JSON file and the database
-  memSeen.add(key);
-  const box = el('div', { className: 'mempop' }, el('b', { text: String(m.title) }), el('p', { text: String(m.text ?? '') }));
-  L.marker([lat, lng], { icon: daffIcon(), title: String(m.title), zIndexOffset: -100 }).bindPopup(box).addTo(memLayer);
-  memCount++;
-  document.getElementById('memCount').textContent = `(${memCount})`;
+function readMine() {
+  try { return JSON.parse(localStorage.getItem(MINE_KEY) || '[]').filter(x => Number.isInteger(x.id) && typeof x.token === 'string'); }
+  catch { return []; }
 }
-let serverAvailable = false;
-async function loadMemories() {
+function writeMine(list) { try { localStorage.setItem(MINE_KEY, JSON.stringify(list.slice(-50))); } catch { /* storage blocked: fine */ } }
+function setMemCount() { document.getElementById('memCount').textContent = `(${memCount})`; }
+
+function memoryPopup(m, key, pending) {
+  const meta = [m.when, m.display_name ? `shared by ${m.display_name}` : null].filter(Boolean).join(' · ');
+  const box = el('div', { className: 'mempop' },
+    pending ? el('p', { className: 'badge-pending', text: 'Pending review · only you can see this until a moderator approves it' }) : null,
+    el('b', { text: String(m.where || '') }),
+    meta ? el('p', { className: 'memmeta', text: meta }) : null,
+    el('p', { text: String(m.description || '') }));
+  (m.photos || []).forEach((u, i) => {
+    const src = safeUrl(u);
+    if (!src) return;
+    const im = el('img', { className: 'memphoto', alt: `Photo ${i + 1} shared with this memory`, loading: 'lazy' });
+    im.addEventListener('error', () => { console.warn('Memory photo failed to load'); im.replaceWith(el('div', { className: 'placeholder', text: 'Photo unavailable' })); }, { once: true });
+    im.src = src; box.append(im);
+  });
+  if (!pending && m.id != null && serverAvailable) {
+    const btn = el('button', { type: 'button', className: 'report', text: 'Report this memory' });
+    const out = el('p', { className: 'memmeta', role: 'status' });
+    btn.addEventListener('click', async () => {
+      if (!confirm('Report this memory to the moderators? It will be hidden until they review it.')) return;
+      btn.disabled = true;
+      const res = await reportMemory(m.id);
+      out.textContent = res.message;
+      if (!res.ok) btn.disabled = false;
+      else if (state.selected) renderPanel();
+    });
+    box.append(btn, out);
+  }
+  return box;
+}
+// Approved memories tied to a site (with photos) also show their photos in that site's panel.
+const communityBySite = new Map(); // site name -> [memory]
+function indexCommunity(m) {
+  if (!m || m.id == null || !m.site_name || !(m.photos || []).length) return;
+  const list = communityBySite.get(m.site_name) || [];
+  if (!list.some(x => x.id === m.id)) list.push(m);
+  communityBySite.set(m.site_name, list);
+  if (state.selected && state.selected.name === m.site_name) renderPanel();
+}
+function forgetCommunity(id) {
+  for (const [k, list] of communityBySite) communityBySite.set(k, list.filter(x => x.id !== id));
+}
+async function reportMemory(id) {
   try {
-    const r = await fetch('data/memories.json', { cache: 'no-store' });
-    if (r.ok) (await r.json()).forEach(addMemoryMarker);
-    else console.warn('data/memories.json not found');
-  } catch (err) { console.warn('Could not read data/memories.json', err); }
-  // data/mode.json says whether the Node API is there: build_site.py writes {"api": false} for
-  // static hosting and the Node server answers {"api": true}. Skipping the API when static avoids
-  // failed requests in the console.
+    const r = await fetch(`/api/memories/${encodeURIComponent(id)}/report`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) {
+      forgetCommunity(id);
+      const mk = memMarkers.get(`id:${id}`);
+      if (mk) { mk.remove(); memMarkers.delete(`id:${id}`); memCount--; setMemCount(); }
+    }
+    return { ok: r.ok, message: j.message || j.error || (r.ok ? 'Reported.' : 'Could not report right now.') };
+  } catch { return { ok: false, message: 'Could not report right now.' }; }
+}
+function addMemoryMarker(m, { pending = false } = {}) {
+  if (!pending) indexCommunity(m);
+  const lat = Number(m.lat), lng = Number(m.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !m.where) return;
+  const key = m.id != null ? `id:${m.id}` : `${String(m.where).trim()}|${lat.toFixed(5)}|${lng.toFixed(5)}`;
+  if (memMarkers.has(key)) return;
+  const mk = L.marker([lat, lng], { icon: daffIcon(pending ? 'mine' : ''), title: String(m.where) + (pending ? ' (pending review)' : ''), zIndexOffset: -100 })
+    .bindPopup(memoryPopup(m, key, pending), { maxWidth: 280 }).addTo(memLayer);
+  memMarkers.set(key, mk);
+  if (!pending) { memCount++; setMemCount(); }
+}
+async function loadMine() {
+  const mine = readMine();
+  if (!mine.length) return;
+  try {
+    const r = await fetch('/api/memories/mine', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: mine }) });
+    if (!r.ok) return;
+    const keep = [];
+    for (const m of await r.json()) {
+      const tok = mine.find(x => x.id === m.id);
+      if (m.status === 'pending') { addMemoryMarker(m, { pending: true }); keep.push(tok); }
+      // approved ones are already on the map as public memories; rejected/removed ones are forgotten
+    }
+    writeMine(keep.filter(Boolean));
+  } catch { /* offline: try next time */ }
+}
+async function loadMemories() {
+  let api = true;
   try {
     const mode = await (await fetch('data/mode.json', { cache: 'no-store' })).json();
-    if (mode && mode.api === false) return;
-  } catch { /* no mode file: just try the API */ }
-  try {
-    const r = await fetch('/api/memories', { cache: 'no-store' });
-    if (r.ok && (r.headers.get('content-type') || '').includes('json')) {
-      serverAvailable = true;
-      (await r.json()).forEach(addMemoryMarker);
-    }
-  } catch { /* static hosting: no API, that's fine */ }
+    if (mode && mode.api === false) api = false;
+  } catch { /* no mode file: try the API */ }
+  if (api) {
+    try {
+      const r = await fetch('/api/memories', { cache: 'no-store' });
+      if (r.ok && (r.headers.get('content-type') || '').includes('json')) {
+        serverAvailable = true;
+        (await r.json()).forEach(m => addMemoryMarker(m));
+        memConfig = await (await fetch('/api/config', { cache: 'no-store' })).json().catch(() => null);
+        loadMine();
+        setupTurnstile();
+      }
+    } catch { /* no API */ }
+  }
+  if (!serverAvailable) {
+    // read-only static copy: show the original memories file, disable the form
+    try {
+      const r = await fetch('data/memories.json', { cache: 'no-store' });
+      if (r.ok) (await r.json()).forEach(m => addMemoryMarker({ where: m.title, description: m.text, lat: m.lat, lng: m.lng }));
+    } catch (err) { console.warn('Could not read data/memories.json', err); }
+    document.getElementById('memStatic').hidden = false;
+    [...memForm.elements].forEach(x => { if (x.tagName !== 'FIELDSET') x.disabled = true; });
+  }
 }
 document.getElementById('showMemories').addEventListener('change', e => {
   e.target.checked ? memLayer.addTo(map) : memLayer.remove();
 });
 
-// add-a-memory form (lives in the side panel so it never covers the map)
+// ----- the add-a-memory form (lives in the side panel so it never covers the map) -----
 const addMem = document.getElementById('addMem');
 const memForm = document.getElementById('memForm');
 const memHint = document.getElementById('memHint');
+const memMsg = document.getElementById('memMsg');
+const memSite = document.getElementById('memSite');
+const memPhotos = document.getElementById('memPhotos');
 let pick = null, pickMarker = null;
 function setMemHint(text, cls = '') { memHint.textContent = text; memHint.className = 'memhint ' + cls; }
+function setMemMsg(text, cls = '') { memMsg.textContent = text; memMsg.className = 'memmsg ' + cls; }
+const placeMode = () => memForm.elements.placeMode.value;
+function fillMemSites() {
+  memSite.replaceChildren(el('option', { value: '', text: 'Choose a site…' }),
+    ...buildings.filter(b => b.lat != null).sort((a, c) => a.name.localeCompare(c.name)).map(b => el('option', { value: b.name, text: b.name })));
+}
+function syncPlaceMode() {
+  const site = placeMode() === 'site';
+  memSite.hidden = !site; memSite.disabled = !site || !serverAvailable;
+  setMemHint(site ? 'Choose the site this memory belongs to.' : (pick ? 'Location pinned ✓' : 'Click the map to pin where this memory happened.'), !site && pick ? 'ok' : '');
+  if (site && pickMarker) { pickMarker.remove(); pickMarker = null; pick = null; }
+  movePinBtn.hidden = site || !pick;
+  movingPin = false;
+}
+memForm.querySelectorAll('input[name=placeMode]').forEach(r => r.addEventListener('change', syncPlaceMode));
+memSite.addEventListener('change', () => {
+  const b = byName(memSite.value);
+  if (b && b.lat != null) { map.panTo([b.lat, b.lng]); setMemHint(`Pinned at ${b.name} ✓`, 'ok'); }
+});
+// "Add your photo or memory of this place" from a site's panel: open the form with that site picked.
+function openMemoryFormFor(b) {
+  addMem.open = true;
+  memForm.elements.placeMode.value = 'site';
+  syncPlaceMode();
+  memSite.value = b.name;
+  memSite.dispatchEvent(new Event('change'));
+  if (!memForm.elements.where.value.trim()) memForm.elements.where.value = b.name;
+  if (matchMedia('(max-width: 700px)').matches) sidebar.scrollTop = addMem.offsetTop - 50;
+  else addMem.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  memForm.elements.when.focus({ preventScroll: true });
+}
 document.getElementById('addBtn').addEventListener('click', () => {
   addMem.open = true;
   openSheet(true);
@@ -528,37 +673,107 @@ document.getElementById('addBtn').addEventListener('click', () => {
     sidebar.scrollTop = addMem.offsetTop - 50;
   } else {
     addMem.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    memForm.elements.title.focus({ preventScroll: true });
+    memForm.elements.where.focus({ preventScroll: true });
   }
 });
-map.on('click', e => {
-  if (!addMem.open) return;
-  pick = e.latlng;
+// Placing the memory's pin: the first map click sets it; after that, clicks are ignored (so the flower
+// doesn't follow you around) until "Move pin" is pressed. The pin can also be dragged.
+const movePinBtn = document.getElementById('memMovePin');
+let movingPin = false;
+function placePin(latlng) {
+  pick = latlng;
   if (pickMarker) pickMarker.setLatLng(pick);
-  else pickMarker = L.marker(pick, { icon: daffIcon('pending'), interactive: false }).addTo(map);
-  setMemHint('Location pinned ✓', 'ok');
+  else {
+    pickMarker = L.marker(pick, { icon: daffIcon('pending'), draggable: true, title: 'Your memory’s spot (drag to adjust)' }).addTo(map);
+    pickMarker.on('dragend', () => { pick = pickMarker.getLatLng(); });
+  }
+  movingPin = false;
+  movePinBtn.hidden = false;
+  setMemHint('Pinned ✓ Drag the flower to adjust, or press Move pin.', 'ok');
+}
+map.on('click', e => {
+  if (!addMem.open || placeMode() !== 'map' || !serverAvailable) return;
+  if (pick && !movingPin) return; // already pinned: ignore ordinary map clicks
+  placePin(e.latlng);
+});
+movePinBtn.addEventListener('click', () => {
+  movingPin = true;
+  setMemHint('Click the map where this memory happened.');
 });
 addMem.addEventListener('toggle', () => {
   if (!addMem.open) { sidebar.classList.remove('peek'); document.body.classList.remove('peeking'); }
-  if (!addMem.open && pickMarker) { pickMarker.remove(); pickMarker = null; pick = null; setMemHint('Click the map to pin where this memory happened.'); }
+  if (!addMem.open && pickMarker) { pickMarker.remove(); pickMarker = null; pick = null; syncPlaceMode(); }
 });
+const descBox = memForm.elements.description;
+descBox.addEventListener('input', () => { document.getElementById('memCountChars').textContent = `${descBox.value.length} / 1000`; });
+
+// photos: quick checks in the browser (the server checks again, by file content, and re-encodes)
+const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+memPhotos.addEventListener('change', () => {
+  const box = document.getElementById('memPreviews');
+  box.replaceChildren();
+  const files = [...memPhotos.files];
+  const maxN = memConfig?.maxPhotos || 3, maxMB = memConfig?.maxPhotoMB || 5;
+  let problem = '';
+  if (files.length > maxN) problem = `Please choose up to ${maxN} photos.`;
+  else if (files.some(f => !PHOTO_TYPES.includes(f.type))) problem = 'Photos must be JPG, PNG or WebP images.';
+  else if (files.some(f => f.size > maxMB * 1048576)) problem = `Each photo must be ${maxMB} MB or smaller.`;
+  if (problem) { memPhotos.value = ''; setMemMsg(problem, 'err'); return; }
+  setMemMsg('');
+  files.forEach(f => {
+    const url = URL.createObjectURL(f);
+    const im = el('img', { alt: `Preview of ${f.name}` });
+    im.addEventListener('load', () => URL.revokeObjectURL(url), { once: true });
+    im.src = url; box.append(im);
+  });
+});
+
+// Cloudflare Turnstile bot check: only when the server has a site key configured.
+function setupTurnstile() {
+  const key = memConfig?.turnstileSiteKey;
+  if (!key) return;
+  window.onTurnstileLoad = () => window.turnstile.render('#turnstileBox', { sitekey: key, size: 'flexible' });
+  const s = el('script', { src: 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onTurnstileLoad', async: '', defer: '' });
+  document.head.append(s);
+}
+
 memForm.addEventListener('submit', async e => {
   e.preventDefault();
-  if (!pick) { setMemHint('Please click the map to pin a location first.', 'err'); return; }
-  const f = new FormData(memForm);
-  const body = { title: String(f.get('title')).trim(), text: String(f.get('text')).trim(), lat: pick.lat, lng: pick.lng };
-  let saved = null;
-  if (serverAvailable) {
-    try {
-      const r = await fetch('/api/memories', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      if (r.ok) saved = await r.json();
-      else if (r.status === 400) { setMemHint((await r.json().catch(() => ({}))).error || 'The server rejected this memory.', 'err'); return; }
-    } catch { /* server went away */ }
+  if (!serverAvailable) { setMemMsg('Sharing memories needs the full app (run ./start.sh).', 'err'); return; }
+  const f = memForm.elements;
+  if (placeMode() === 'map' && !pick) { setMemMsg('Please click the map to pin where this happened, or pick a site.', 'err'); return; }
+  if (placeMode() === 'site' && !memSite.value) { setMemMsg('Please choose a site from the list.', 'err'); return; }
+  if (!f.where.value.trim()) { setMemMsg('Please say where this happened.', 'err'); f.where.focus(); return; }
+  if (!/^\d{4}(-\d{2}(-\d{2})?)?$/.test(f.when.value.trim())) { setMemMsg('Please give a year (like 2019) or a date (like 2019-04-12).', 'err'); f.when.focus(); return; }
+  if (!f.description.value.trim()) { setMemMsg('Please write your memory.', 'err'); f.description.focus(); return; }
+  if (!f.consent.checked) { setMemMsg('Please tick the box to confirm your photos are yours (or shared with permission) and that you agree to the guidelines.', 'err'); f.consent.focus(); return; }
+  const body = new FormData(memForm);
+  body.delete('placeMode');
+  if (placeMode() === 'map') { body.delete('site_name'); body.set('lat', String(pick.lat)); body.set('lng', String(pick.lng)); }
+  const btn = memForm.querySelector('button[type=submit]');
+  btn.disabled = true; setMemMsg('Checking and uploading…');
+  try {
+    const r = await fetch('/api/memories', { method: 'POST', body });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 201) {
+      const live = j.status === 'approved';
+      if (!live) writeMine([...readMine(), { id: j.id, token: j.token }]);
+      addMemoryMarker(j.memory, { pending: !live });
+      if (pickMarker) { pickMarker.remove(); pickMarker = null; pick = null; }
+      memForm.reset(); document.getElementById('memPreviews').replaceChildren(); syncPlaceMode();
+      setTimeout(() => { addMem.open = false; }, 4000); // close the form after the thank-you so the map is clear
+      document.getElementById('memCountChars').textContent = '0 / 1000';
+      setMemMsg(live ? 'Thank you! Your memory passed the automatic checks and is now on the map for everyone.'
+        : 'Thank you! Your memory is waiting for a quick review. Only you can see it on the map (marked "Pending review") until a moderator approves it.', 'ok');
+    } else {
+      setMemMsg(j.error || 'Something went wrong. Please try again.', 'err');
+    }
+  } catch {
+    setMemMsg('Could not reach the server. Please try again.', 'err');
+  } finally {
+    btn.disabled = false;
+    if (window.turnstile) try { window.turnstile.reset(); } catch { /* widget not rendered */ }
   }
-  addMemoryMarker(saved || body);
-  pickMarker.remove(); pickMarker = null; pick = null;
-  memForm.reset();
-  setMemHint(saved ? 'Memory planted! 🌼' : 'Shown on the map, but not saved: start the server (npm start) to keep memories.', saved ? 'ok' : 'err');
 });
 
 // ---------- locate me / in person mode ----------
@@ -697,6 +912,7 @@ document.getElementById('inperson').addEventListener('click', e => {
   buildMarkers();
   renderMissing();
   fillTourPicker();
+  fillMemSites();
   setYear(MAX_YEAR);
   openFromHash();
   window.addEventListener('resize', () => map.invalidateSize());

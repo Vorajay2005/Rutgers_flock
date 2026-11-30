@@ -62,3 +62,6 @@ body.page{height:auto;display:block}
 .cmp-thin{color:#b3541e}.cmp-none{color:var(--scarlet-d)}
 @media (prefers-color-scheme: dark){:root:where(:not([data-theme="light"])) body.page .cmp-thin{color:#f0a35e}}
 @media (max-width:700px){.hbars{grid-template-columns:110px 1fr}.pagehead,.charts,.srcmain{padding-left:16px;padding-right:16px}}
+.prose ul{padding-left:20px;line-height:1.5}
+.prose li{margin:4px 0}
+.prose p{line-height:1.55;max-width:760px}

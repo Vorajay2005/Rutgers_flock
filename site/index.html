@@ -91,18 +91,45 @@
     </section>
     <details class="addmem" id="addMem">
       <summary>Add a memory</summary>
-      <form id="memForm">
-        <label>Title<input name="title" required maxlength="80" placeholder="e.g. First snow on Voorhees Mall"></label>
-        <label>Your memory<textarea name="text" rows="4" required maxlength="1000" placeholder="What happened here?"></textarea></label>
-        <p class="memhint" id="memHint">Click the map to pin where this memory happened.</p>
-        <p class="consent" id="memConsent">
-          <b>Before you share:</b> your title, text and pin are public. Anyone who opens this map can read them,
-          and they are kept on the server until removed. Don't include names, contact details or anything
-          about other people that they haven't agreed to share. No account, email or location history is
-          collected; only the spot you click is saved. By planting a memory you agree to it being shown here,
-          and you can ask the site maintainer to remove it.
-        </p>
+      <form id="memForm" novalidate>
+        <p class="memstatic" id="memStatic" hidden>Sharing memories needs the full app (run <code>./start.sh</code>). This read-only copy can only show them.</p>
+        <fieldset class="place">
+          <legend>Place</legend>
+          <label class="radio"><input type="radio" name="placeMode" value="map" checked> Click the map</label>
+          <label class="radio"><input type="radio" name="placeMode" value="site"> Pick a site</label>
+          <select name="site_name" id="memSite" aria-label="Site" hidden></select>
+          <p class="memhint" id="memHint">Click the map to pin where this memory happened.</p>
+          <button type="button" class="movepin" id="memMovePin" hidden>Move pin</button>
+        </fieldset>
+        <label>Where <input name="where" required maxlength="120" placeholder="e.g. The steps of Old Queens"></label>
+        <label>When <input name="when" required inputmode="numeric" maxlength="10" placeholder="Year (2019) or date (2019-04-12)" pattern="\d{4}(-\d{2}(-\d{2})?)?"></label>
+        <label>Your memory <textarea name="description" rows="5" required maxlength="1000" placeholder="What happened here?"></textarea>
+          <span class="count" id="memCountChars" aria-live="polite">0 / 1000</span></label>
+        <label>Photos (optional, up to 3; JPG, PNG or WebP, 5 MB each)
+          <input type="file" name="photos" id="memPhotos" accept="image/jpeg,image/png,image/webp" multiple></label>
+        <div class="previews" id="memPreviews"></div>
+        <p class="memnote">If you pick a site, your photos also appear in that site's photo section once they pass the checks.</p>
+        <label>Display name (optional) <input name="display_name" maxlength="40" placeholder="Anonymous" autocomplete="off"></label>
+        <div class="hp" aria-hidden="true"><label>Leave this empty <input name="website" tabindex="-1" autocomplete="off"></label></div>
+        <div id="turnstileBox"></div>
+        <details class="guidelines" open>
+          <summary>Community guidelines</summary>
+          <p>Every memory and photo is checked before it appears: first automatically, then by a person whenever the check is unsure. Please don't share:</p>
+          <ul>
+            <li>hate speech, slurs, harassment, bullying, threats or violence</li>
+            <li>sexual content, nudity, or graphic or disturbing images</li>
+            <li>minors, unless in a clear public context</li>
+            <li>other people's personal information: names with contact details, addresses or phone numbers. Don't share emails or phone numbers at all.</li>
+            <li>faces of people who haven't agreed</li>
+            <li>spam, advertising, photos you don't have rights to, or anything illegal</li>
+          </ul>
+          <p>We can remove anything at any time. <a href="guidelines.html">Read the full guidelines</a>.</p>
+        </details>
+        <p class="consent" id="memConsent">Only what you type, your photos (with their location data removed) and the spot you pick are saved. We don't ask for an email or account. Once it passes the checks, your memory is public.</p>
+        <label class="check"><input type="checkbox" name="consent" value="yes" required>
+          <span>I own this photo or have permission to share it, and I agree to the <a href="guidelines.html">community guidelines</a>.</span></label>
         <button type="submit">Plant memory</button>
+        <p class="memmsg" id="memMsg" role="status" aria-live="polite"></p>
       </form>
     </details>
     <section class="campuswide" id="campusWide" hidden>
@@ -113,11 +140,11 @@
 </div>
 
 <footer>
-  <nav class="pagenav"><a href="trends.html">Trends</a> · <a href="sources.html">Sources &amp; completeness</a></nav>
+  <nav class="pagenav"><a href="trends.html">Trends</a> · <a href="sources.html">Sources &amp; completeness</a> · <a href="about.html">About / data notes</a> · <a href="guidelines.html">Community guidelines</a></nav>
   Data compiled from Rutgers Libraries, Wikipedia, Chronicling America, Daily Targum. Summaries are in our own words. See each row's source.
 </footer>
 
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<svg class="sprites" width="0" height="0" aria-hidden="true">
   <defs>
     <symbol id="daffodil" viewBox="0 0 100 100">
       <path d="M30 95C28 70 32 55 40 45c4 20 0 35-10 50z" fill="#7dc01f"/>
