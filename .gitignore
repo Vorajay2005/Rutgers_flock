@@ -1,8 +1,14 @@
-# secrets and local data
 .env
-backend/.env
-backend/uploads/
-backend/memories.db
-backend/memories.db-*
+.env.*
+!.env.example
+.vercel
 node_modules/
 .DS_Store
+.env.import
+# local data that must never be committed
+memories.db
+memories.db-*
+*.sqlite
+backend/uploads/
+uploads/
+data/removed/

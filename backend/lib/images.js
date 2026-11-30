@@ -9,6 +9,7 @@ import sharp from 'sharp';
 export const MAX_BYTES = 5 * 1024 * 1024;
 export const MAX_PHOTOS = 3;
 export const MAX_WIDTH = 1600;
+export const MAX_STORED_BYTES = 600 * 1024; // hard ceiling per stored photo (target is 400 KB)
 
 export function sniff(buf) {
   if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg';
@@ -31,14 +32,22 @@ export async function processPhoto(buf) {
     throw new PhotoError('One of the photos couldn’t be read as an image.');
   }
   if (meta.format !== kind) throw new PhotoError('One of the photos isn’t the type it claims to be.');
+  // Re-encode, keeping each stored photo small (target 400 KB): lower the quality first, then the width.
+  const TARGET = 400 * 1024;
+  let last = null;
   try {
-    const out = await sharp(buf, { failOn: 'error', limitInputPixels: 50_000_000, animated: false })
-      .rotate()                                            // apply EXIF orientation, then forget it
-      .resize({ width: MAX_WIDTH, withoutEnlargement: true })
-      .webp({ quality: 82 })                               // fresh encode; no metadata is copied
-      .toBuffer({ resolveWithObject: true });
-    return { buffer: out.data, width: out.info.width, height: out.info.height };
+    for (const [width, quality] of [[MAX_WIDTH, 80], [MAX_WIDTH, 70], [MAX_WIDTH, 60], [1280, 60], [1024, 55]]) {
+      const out = await sharp(buf, { failOn: 'error', limitInputPixels: 50_000_000, animated: false })
+        .rotate()                                          // apply EXIF orientation, then forget it
+        .resize({ width, withoutEnlargement: true })
+        .webp({ quality })                                 // fresh encode; no metadata is copied
+        .toBuffer({ resolveWithObject: true });
+      last = { buffer: out.data, width: out.info.width, height: out.info.height };
+      if (out.data.length <= TARGET) return last;
+    }
   } catch {
-    throw new PhotoError('One of the photos couldn’t be processed.');
+    throw new PhotoError('One of the photos couldn\u2019t be processed.');
   }
+  if (last && last.buffer.length <= MAX_STORED_BYTES) return last;
+  throw new PhotoError('One of the photos is too detailed to store at a small size. Please try a different photo.');
 }

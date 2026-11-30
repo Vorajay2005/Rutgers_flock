@@ -19,12 +19,17 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, '..', 'data');
-const SITE_DIR = path.join(__dirname, '..', 'site');
+// The website folder is site/ in the project and public/ in the Vercel copy.
+const SITE_DIR = [path.join(__dirname, '..', 'site'), path.join(__dirname, '..', 'public')].find(d => fs.existsSync(path.join(d, 'index.html'))) || path.join(__dirname, '..', 'site');
 // LOCAL_STORE_DIR lets tests use a copy of the database; normally the files live in backend/.
 const store = createStore(process.env.LOCAL_STORE_DIR || __dirname, path.join(DATA_DIR, 'memories.json'));
 const mod = createModerator({ blocklistFile: path.join(__dirname, 'moderation', 'blocklist.txt') });
 const env = process.env;
 const RATE_PER_HOUR = Math.max(1, Number(env.RATE_LIMIT_PER_HOUR) || 3);
+// Photo storage cap. Upstash's free plan holds 250 MB; photos are kept under ~400 KB (about 535 KB as base64),
+// so 300 photos use at most ~160 MB and leave room for memories and the log. Both limits can be changed.
+const MAX_STORED_PHOTOS = Math.max(0, Number(env.MAX_STORED_PHOTOS ?? 300));
+const MAX_PHOTO_STORAGE_BYTES = Math.max(0, Number(env.MAX_PHOTO_STORAGE_MB ?? 180)) * 1048576;
 // AUTO_APPROVE=true: a memory goes live at once when the OpenAI check ran on its text and every photo
 // and nothing was flagged. Everything else still waits in /admin. Needs OPENAI_API_KEY.
 const AUTO_APPROVE = /^(1|true|yes)$/i.test(env.AUTO_APPROVE || '') && !!env.OPENAI_API_KEY;
@@ -64,10 +69,14 @@ app.get('/api/buildings', (_req, res) => res.json({ buildings: sites.filter(s =>
 // ---------- public memories ----------
 const IN_BOUNDS = (lat, lng) => lat > 40.43 && lat < 40.56 && lng > -74.55 && lng < -74.37;
 const WHEN = /^(\d{4})(?:-(0[1-9]|1[0-2])(?:-(0[1-9]|[12]\d|3[01]))?)?$/;
-const publicView = (m, ownerToken) => ({
+// Photo links are only included for approved, unreported memories. For anything else (the submitter's own
+// pending post) only the number of photos is given: pending/rejected photos are readable by the admin only.
+const isPublicMemory = m => m.status === 'approved' && !m.reported;
+const publicView = m => ({
   id: m.id, where: m.title, description: m.text, when: m.when_text || null, display_name: m.display_name || 'Anonymous',
   site_name: m.site_name || null, lat: m.lat, lng: m.lng, created_at: m.created_at,
-  photos: m.photos.map((_, n) => `/api/photos/${m.id}/${n}${ownerToken ? `?owner=${encodeURIComponent(ownerToken)}` : ''}`),
+  photos: isPublicMemory(m) ? m.photos.map((_, n) => `/api/photos/${m.id}/${n}`) : [],
+  pending_photos: isPublicMemory(m) ? 0 : m.photos.length,
 });
 
 // Only approved, unreported memories are public.
@@ -84,24 +93,22 @@ app.post('/api/memories/mine', express.json({ limit: '8kb' }), async (req, res, 
       const m = Number.isInteger(id) && typeof token === 'string' ? await store.get(id) : null;
       if (!m || !m.owner_hash || m.owner_hash !== hashToken(token)) { out.push({ id, status: 'gone' }); continue; }
       const status = m.status === 'approved' && m.reported ? 'pending' : m.status;
-      out.push({ ...publicView(m, status === 'approved' ? null : token), status });
+      out.push({ ...publicView(m), status });
     }
     res.set('Cache-Control', 'no-store').json(out);
   } catch (e) { next(e); }
 });
 
-// Photos are never public files: this route checks the memory's status every time.
+// Public photos: approved, unreported memories only. Everything else is a 404 here (no exceptions);
+// pending and rejected photos are only readable through /api/admin/photos (admin login required).
 app.get('/api/photos/:id/:n', async (req, res, next) => {
   try {
     const m = await store.get(Number(req.params.id));
     const p = m?.photos?.[Number(req.params.n)];
-    if (!p) return res.sendStatus(404);
-    const isPublic = m.status === 'approved' && !m.reported;
-    const isOwner = typeof req.query.owner === 'string' && m.owner_hash === hashToken(req.query.owner);
-    if (!isPublic && !isOwner && !validSession(req)) return res.sendStatus(404);
+    if (!p || !isPublicMemory(m)) return res.sendStatus(404);
     const buf = await store.getPhoto(p.key);
     if (!buf) return res.sendStatus(404);
-    res.set({ 'Content-Type': 'image/webp', 'Cache-Control': isPublic ? 'public, max-age=300' : 'private, no-store' }).send(buf);
+    res.set({ 'Content-Type': 'image/webp', 'Cache-Control': 'public, max-age=300' }).send(buf);
   } catch (e) { next(e); }
 });
 
@@ -172,7 +179,16 @@ app.post('/api/memories', (req, res, next) => {
       if (chk.reject) { logAuto('auto-reject', `photo: ${chk.reject}`); return reject(res, 400, GUIDELINES[chk.reject], chk.reject); }
       photos.push({ buf: p.buffer, width: p.width, height: p.height, flags: chk.flags || [], aiChecked: !!chk.aiChecked });
     }
-    // 7. save as pending (photos first, so a half-saved memory never points at a missing file)
+    // 7. storage cap: refuse new photos once the album is full (the memory itself can still be shared)
+    if (photos.length) {
+      const use = await store.photoUsage();
+      const add = photos.reduce((n, p) => n + Math.ceil(p.buf.length * 4 / 3), 0); // stored as base64 in Redis
+      if (use.count + photos.length > MAX_STORED_PHOTOS || use.bytes + add > MAX_PHOTO_STORAGE_BYTES) {
+        logAuto('auto-reject', 'photo storage full');
+        return reject(res, 400, 'The shared photo album is full right now, so new photos can\u2019t be added. You can still share your memory without photos.', 'photo_cap');
+      }
+    }
+    // 8. save as pending (photos first, so a half-saved memory never points at a missing file)
     const saved = [];
     for (const p of photos) { const key = `${crypto.randomUUID()}.webp`; await store.putPhoto(key, p.buf); saved.push({ key, width: p.width, height: p.height, flags: p.flags }); }
     const token = newToken();
@@ -183,7 +199,9 @@ app.post('/api/memories', (req, res, next) => {
       display_name: display, status, flags: allFlags, photos: saved, owner_hash: hashToken(token), source: 'form' });
     if (goLive) { await store.update(m.id, { reviewed_at: new Date().toISOString() }); logAuto('auto-approve', 'passed AI text and photo checks', m.id); }
     else logAuto(allFlags.length ? 'auto-pending-flagged' : 'auto-pending', allFlags.join('; ') || null, m.id);
-    res.status(201).json({ id: m.id, token, status, memory: publicView(m, goLive ? null : token) });
+    // If a moderation service was slow or down, say so: the post is safe, just waiting for a person.
+    const note = !goLive && allFlags.some(f => /unavailable/.test(f)) ? 'check-slow' : undefined;
+    res.status(201).json({ id: m.id, token, status, note, memory: publicView(m) });
   } catch (e) { next(e); }
 });
 
@@ -227,13 +245,24 @@ app.get('/api/admin/session', noindex, (req, res) => res.set('Cache-Control', 'n
 app.post('/api/admin/logout', (req, res) => res.set('Set-Cookie', sessionCookie('', req, 0)).json({ ok: true }));
 const adminView = m => ({
   ...publicView(m), status: m.status, reported: m.reported, report_count: m.report_count || 0, flags: m.flags, source: m.source,
-  photos: m.photos.map((p, n) => ({ url: `/api/photos/${m.id}/${n}`, flags: p.flags || [], width: p.width, height: p.height })),
+  photos: m.photos.map((p, n) => ({ url: `/api/admin/photos/${m.id}/${n}`, flags: p.flags || [], width: p.width, height: p.height })),
 });
 app.get('/api/admin/queue', noindex, requireAdmin, async (_req, res, next) => {
   try {
-    const [queue, recent, log, counts] = await Promise.all([store.listQueue(), store.listRecent(20), store.readLog(60), store.counts()]);
+    const [queue, recent, log, counts, use] = await Promise.all([store.listQueue(), store.listRecent(20), store.readLog(60), store.counts(), store.photoUsage()]);
     res.set('Cache-Control', 'no-store').json({ queue: queue.map(adminView), recent: recent.map(adminView), log, counts,
+      photos: { count: use.count, max: MAX_STORED_PHOTOS, mb: +(use.bytes / 1048576).toFixed(1), maxMb: MAX_PHOTO_STORAGE_BYTES / 1048576 },
       services: { text: mod.textService, image: mod.imageService, storage: store.kind, autoApprove: AUTO_APPROVE ? 'on' : 'off', turnstile: env.TURNSTILE_SECRET_KEY ? 'on' : 'off (TURNSTILE_SECRET_KEY not set)' } });
+  } catch (e) { next(e); }
+});
+// Admin-only photo route: the only way to see pending, flagged, rejected or reported photos.
+app.get('/api/admin/photos/:id/:n', noindex, requireAdmin, async (req, res, next) => {
+  try {
+    const m = await store.get(Number(req.params.id));
+    const p = m?.photos?.[Number(req.params.n)];
+    const buf = p && await store.getPhoto(p.key);
+    if (!buf) return res.sendStatus(404);
+    res.set({ 'Content-Type': 'image/webp', 'Cache-Control': 'private, no-store' }).send(buf);
   } catch (e) { next(e); }
 });
 app.post('/api/admin/memories/:id/:action', noindex, express.json({ limit: '2kb' }), requireAdmin, async (req, res, next) => {
@@ -265,6 +294,7 @@ app.post('/api/admin/memories/:id/:action', noindex, express.json({ limit: '2kb'
 // ---------- the site: site/ is the frontend; its data is read live from data/ ----------
 app.get('/data/mode.json', (_req, res) => res.set('Cache-Control', 'no-store').json({ api: true }));
 for (const f of ['buildings.csv', 'events.csv', 'site_images.csv', 'site_history.csv', 'news.csv', 'perspectives.csv', 'tips.csv', 'site_links.csv']) {
+  if (!fs.existsSync(path.join(DATA_DIR, f))) continue; // not in this copy: served from the site folder instead
   app.get('/data/' + f, (_req, res) => res.sendFile(path.join(DATA_DIR, f), { headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/csv; charset=utf-8' } }));
 }
 app.use('/data/images', express.static(path.join(DATA_DIR, 'images')));
@@ -275,10 +305,12 @@ app.use(express.static(SITE_DIR));
 // Errors: log the message server-side, never leak details to the browser.
 app.use((err, _req, res, _next) => { console.error('error:', err?.message || err); res.status(500).json({ error: 'Something went wrong on our side. Please try again.' }); });
 
-const port = Number(env.PORT) || 8000;
-app.listen(port, () => {
-  console.log(`http://localhost:${port}`);
-  console.log(`storage: ${store.kind} | text check: ${mod.textService} | image check: ${mod.imageService}`);
-  console.log(`bot check: ${env.TURNSTILE_SECRET_KEY ? 'Turnstile on' : 'off (TURNSTILE_SECRET_KEY not set)'} | admin: ${env.ADMIN_PASSWORD ? 'on at /admin' : 'off (ADMIN_PASSWORD not set)'} | ${RATE_PER_HOUR} submissions per hour`);
-  console.log(`auto-approve: ${AUTO_APPROVE ? 'ON (memories that pass the AI checks go live at once)' : (/^(1|true|yes)$/i.test(env.AUTO_APPROVE || '') ? 'requested but OFF: needs OPENAI_API_KEY' : 'off (every memory waits for /admin)')}`);
-});
+// On Vercel this file is loaded by api/index.js as a serverless function, so it must not call listen().
+if (!env.VERCEL) {
+  const port = Number(env.PORT) || 8000;
+  app.listen(port, () => {
+    console.log(`http://localhost:${port}`);
+    console.log(`storage: ${store.kind} | text check: ${mod.textService} | image check: ${mod.imageService}`);
+  });
+}
+export default app;

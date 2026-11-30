@@ -44,7 +44,8 @@ async function load() {
   data = r.body;
   $('login').hidden = true; $('app').hidden = false; $('logout').hidden = false;
   const s = data.services;
-  $('services').textContent = `Storage: ${s.storage} · Auto-approve: ${s.autoApprove} · Text check: ${s.text} · Photo check: ${s.image} · Bot check: ${s.turnstile}`;
+  const ph = data.photos || { count: 0, max: 0, mb: 0, maxMb: 0 };
+  $('services').textContent = `Storage: ${s.storage} · Photos stored: ${ph.count}/${ph.max} (${ph.mb}/${ph.maxMb} MB) · Auto-approve: ${s.autoApprove} · Text check: ${s.text} · Photo check: ${s.image} · Bot check: ${s.turnstile}`;
   render();
 }
 

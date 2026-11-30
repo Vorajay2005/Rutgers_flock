@@ -65,7 +65,8 @@ export function validSession(req) {
   return sig.length === good.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(good));
 }
 export function sessionCookie(value, req, maxAgeSec = SESSION_HOURS * 3600) {
-  const secure = req.secure || process.env.NODE_ENV === 'production';
+  // Secure (HTTPS-only) on Vercel and in production; plain http is only allowed for local testing.
+  const secure = req.secure || !!process.env.VERCEL || process.env.NODE_ENV === 'production';
   return `tom_admin=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSec}${secure ? '; Secure' : ''}`;
 }
 export function passwordMatches(given) {
@@ -83,7 +84,7 @@ export async function verifyTurnstile(token, ip) {
   try {
     const body = new URLSearchParams({ secret: key, response: String(token) });
     if (ip) body.set('remoteip', ip);
-    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body });
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body, signal: AbortSignal.timeout(8000) });
     const j = await r.json();
     return { ok: !!j.success };
   } catch {
