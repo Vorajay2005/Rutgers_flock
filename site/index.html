@@ -68,6 +68,23 @@
 
   <aside id="sidebar" class="sidebar collapsed" aria-label="Details">
     <button id="sheetHandle" class="sheethandle" aria-expanded="false">Details</button>
+    <section id="tour" class="tourbox" hidden aria-live="polite">
+      <h2>Nearby tour</h2>
+      <p id="tourMsg" class="tourmsg"></p>
+      <div id="tourPick" class="tourpick" hidden>
+        <label for="tourStart">Start from</label>
+        <select id="tourStart"></select>
+        <button type="button" id="tourUseStart">Use this site</button>
+      </div>
+      <ol id="tourList" class="tourlist"></ol>
+      <div id="tourNav" class="tournav" hidden>
+        <button type="button" id="tourPrev">◀ Back</button>
+        <span id="tourStep"></span>
+        <button type="button" id="tourNext">Next stop ▶</button>
+        <button type="button" id="tourEnd">End</button>
+      </div>
+      <button type="button" id="tourStartBtn" class="primary" hidden>Start tour</button>
+    </section>
     <section id="panel" class="panel">
       <p class="hint" id="panelHint">Click a pin to see a site's history, photos and events.</p>
       <div id="panelBody" hidden></div>
@@ -78,6 +95,13 @@
         <label>Title<input name="title" required maxlength="80" placeholder="e.g. First snow on Voorhees Mall"></label>
         <label>Your memory<textarea name="text" rows="4" required maxlength="1000" placeholder="What happened here?"></textarea></label>
         <p class="memhint" id="memHint">Click the map to pin where this memory happened.</p>
+        <p class="consent" id="memConsent">
+          <b>Before you share:</b> your title, text and pin are public. Anyone who opens this map can read them,
+          and they are kept on the server until removed. Don't include names, contact details or anything
+          about other people that they haven't agreed to share. No account, email or location history is
+          collected; only the spot you click is saved. By planting a memory you agree to it being shown here,
+          and you can ask the site maintainer to remove it.
+        </p>
         <button type="submit">Plant memory</button>
       </form>
     </details>
@@ -89,6 +113,7 @@
 </div>
 
 <footer>
+  <nav class="pagenav"><a href="trends.html">Trends</a> · <a href="sources.html">Sources &amp; completeness</a></nav>
   Data compiled from Rutgers Libraries, Wikipedia, Chronicling America, Daily Targum. Summaries are in our own words. See each row's source.
 </footer>
 
@@ -113,6 +138,7 @@
 </svg>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+<script src="common.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

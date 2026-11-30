@@ -8,7 +8,9 @@ CAMPUS = {"College Ave","Busch","Livingston","Cook-Douglass","Downtown"}
 DATE = re.compile(r"^\d{4}(-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?)?$")
 ev_path = sys.argv[1] if len(sys.argv) > 1 else "events.csv"
 b_path = sys.argv[2] if len(sys.argv) > 2 else "buildings.csv"
-names = {r["name"] for r in csv.DictReader(open(b_path, encoding="utf-8"))}
+_b = list(csv.DictReader(open(b_path, encoding="utf-8")))
+names = {r["name"] for r in _b}
+featured = {r["name"] for r in _b if r.get("featured") == "yes"}
 errs, warns = [], []
 with open(ev_path, newline="", encoding="utf-8") as f:
     rd = csv.DictReader(f)
@@ -34,6 +36,10 @@ for i, r in enumerate(rows, start=2):
     if not r["source_url"].startswith("http"): E("source_url missing")
     if r["source_type"] not in SOURCE_TYPES: E(f"bad source_type '{r['source_type']}'")
     if not r["building_name"]: warns.append(f"{tag}: no building (campus-wide)")
+per_site = {}
+for r in rows: per_site[r.get("building_name")] = per_site.get(r.get("building_name"), 0) + 1
+for n in sorted(featured):
+    if per_site.get(n, 0) < 2: errs.append(f"featured site '{n}' has {per_site.get(n, 0)} event(s); needs at least 2")
 for e in errs: print("ERROR", e)
 for w in warns: print("warn ", w)
 print(f"{len(rows)} events, {len(errs)} errors, {len(warns)} warnings")

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Campus Trends</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='40' fill='%23ffe600' stroke='%23e0b400' stroke-width='6'/%3E%3Ccircle cx='50' cy='50' r='16' fill='%23e89a00'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=IBM+Plex+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;1,6..72,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="pages.css">
+</head>
+<body class="page">
+<header class="pagehead">
+  <p class="eyebrow"><a href="index.html">← Topology of Memory</a></p>
+  <h1>Campus <em>trends</em></h1>
+  <p class="lede">Counts drawn straight from the project's CSV files. They show what this dataset holds, not the full history of Rutgers: many buildings, years and events are still missing, so read every chart as "what we have recorded so far".</p>
+</header>
+
+<main class="charts viz-root">
+  <section class="card" id="c-built">
+    <h2>Sites built and demolished, by decade</h2>
+    <p class="note">Sites with a recorded build (or first-use) year, counted in that decade; demolitions counted in the decade they happened.</p>
+    <div class="legend" data-legend></div>
+    <div class="plot" data-plot></div>
+    <p class="reading" data-reading></p>
+    <details class="tableview"><summary>Show as table</summary><div data-table></div></details>
+  </section>
+
+  <section class="card" id="c-events">
+    <h2>Events by category, by decade</h2>
+    <p class="note">Every event in events.csv, by the decade it started. Smaller categories are grouped so the colors stay readable.</p>
+    <div class="legend" data-legend></div>
+    <div class="plot" data-plot></div>
+    <p class="reading" data-reading></p>
+    <details class="tableview"><summary>Show as table</summary><div data-table></div></details>
+  </section>
+
+  <section class="card" id="c-campus">
+    <h2>Sites standing on each campus over time</h2>
+    <p class="note">Sites with a known start year that were still there at the end of each decade (demolished sites drop out).</p>
+    <div class="legend" data-legend></div>
+    <div class="plot" data-plot></div>
+    <p class="reading" data-reading></p>
+    <details class="tableview"><summary>Show as table</summary><div data-table></div></details>
+  </section>
+
+  <section class="card" id="c-persite">
+    <h2>Number of events per site</h2>
+    <p class="note">How many events in events.csv are tied to each site. Sites with none are listed below the chart.</p>
+    <div class="plot" data-plot></div>
+    <p class="reading" data-reading></p>
+    <details class="tableview"><summary>Show as table</summary><div data-table></div></details>
+  </section>
+</main>
+
+<div class="tip" id="tip" role="status" hidden></div>
+<footer>
+  <nav class="pagenav"><a href="index.html">Map</a> · <a href="sources.html">Sources &amp; completeness</a></nav>
+  Data compiled from Rutgers Libraries, Wikipedia, Chronicling America, Daily Targum. Summaries are in our own words. See each row's source.
+</footer>
+<script src="common.js"></script>
+<script src="trends.js"></script>
+</body>
+</html>

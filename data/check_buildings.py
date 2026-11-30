@@ -3,7 +3,7 @@ Usage: python3 check_buildings.py [buildings.csv] [images_dir] [site_images.csv]
 import csv, os, re, sys
 
 COLS = ("name,lat,lng,year_built,year_demolished,campus,description,image_file,image_year,image_credit,"
-        "image_license,source_url,notes,site_type,coord_source,coord_confidence").split(",")
+        "image_license,source_url,notes,site_type,coord_source,coord_confidence,featured").split(",")
 IMG_COLS = "site_name,image_file,image_year,image_credit,image_license,source_url,caption".split(",")
 CAMPUS = {"College Ave", "Busch", "Livingston", "Cook-Douglass", "Downtown"}
 SITE_TYPES = {"building", "mural", "monument", "marker", "field", "landmark"}
@@ -50,6 +50,8 @@ for i, row in enumerate(rows, start=2):
     if row["lat"] and cc == "none": E("coordinates present but coord_confidence is 'none'")
     if not row["lat"] and cc in ("verified", "approximate"): E(f"coord_confidence '{cc}' but no coordinates")
     if not row["coord_source"].strip(): E("coord_source empty (say where the point came from, or why it is blank)")
+    if row["featured"] not in ("yes", "no"): E(f"featured must be yes or no, not '{row['featured']}'")
+    if row["featured"] == "yes" and not row["lat"]: E("featured site needs coordinates")
     if not row["description"].strip(): E("description empty")
     if not row["source_url"].startswith("http"): E("source_url missing")
     if row["image_file"]:
@@ -88,6 +90,7 @@ for i, im in enumerate(imgs, start=2):
 def ykey(i): return (0, int(i["image_year"])) if i["image_year"] else (1, 0)
 for row in rows:
     mine = sorted(per_site.get(row["name"], []), key=ykey)
+    if not mine and row["featured"] == "yes": errs.append(f"[{row['name']}]: featured site needs at least one photo")
     if not mine:
         if row["image_file"]: errs.append(f"[{row['name']}]: image_file '{row['image_file']}' not listed in site_images.csv")
         warns.append(f"[{row['name']}]: no photo")

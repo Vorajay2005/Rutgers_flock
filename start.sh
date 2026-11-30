@@ -43,6 +43,8 @@ if [ "${SKIP_CHECKS:-0}" != "1" ]; then
       || fail "site_history.csv has errors. Run: python3 data/check_site_history.py"
     python3 -I data/check_news.py data/news.csv data/buildings.csv | tail -1 \
       || fail "news.csv has errors. Run: python3 data/check_news.py data/news.csv data/buildings.csv"
+    python3 -I data/check_site_extras.py data | tail -1 \
+      || fail "perspectives/tips/site_links have errors. Run: python3 data/check_site_extras.py"
   else
     say "python3 not found, skipping data checks"
   fi

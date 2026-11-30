@@ -18,64 +18,6 @@ const state = {
   siteYear: null, // year on the selected site's own history slider
 };
 
-// ---------- CSV ----------
-// Small RFC 4180-style parser: quoted fields, "" escapes, commas and newlines inside quotes, CRLF.
-function parseCSV(text) {
-  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // strip BOM
-  const rows = [];
-  let row = [], field = '', inQuotes = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (inQuotes) {
-      if (c === '"') {
-        if (text[i + 1] === '"') { field += '"'; i++; } else inQuotes = false;
-      } else field += c;
-    } else if (c === '"') inQuotes = true;
-    else if (c === ',') { row.push(field); field = ''; }
-    else if (c === '\n' || c === '\r') {
-      if (c === '\r' && text[i + 1] === '\n') i++;
-      row.push(field); rows.push(row); row = []; field = '';
-    } else field += c;
-  }
-  if (field !== '' || row.length) { row.push(field); rows.push(row); }
-  const [header, ...body] = rows.filter(r => r.some(v => v !== ''));
-  if (!header) return [];
-  return body.map(r => Object.fromEntries(header.map((h, i) => [h.trim(), (r[i] ?? '').trim()])));
-}
-
-async function loadCSV(url) {
-  const res = await fetch(url, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-  return parseCSV(await res.text());
-}
-
-const toYear = s => { const m = /^(\d{4})/.exec(s || ''); return m ? Number(m[1]) : null; };
-const toNum = s => { if (s === '' || s == null) return null; const n = Number(s); return Number.isFinite(n) ? n : null; };
-
-// Only allow http(s) links from the data (blocks javascript: and similar).
-function safeUrl(u) {
-  try { const x = new URL(u, location.href); return x.protocol === 'http:' || x.protocol === 'https:' ? x.href : null; }
-  catch { return null; }
-}
-
-// Small DOM helper: el('p', {className:'x', text:'hi'}, child, ...)
-function el(tag, props = {}, ...children) {
-  const n = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (v == null) continue;
-    if (k === 'text') n.textContent = v;
-    else if (k === 'className') n.className = v;
-    else n.setAttribute(k, v);
-  }
-  for (const c of children) if (c) n.append(c);
-  return n;
-}
-function link(text, url) {
-  const href = safeUrl(url);
-  if (!href) return el('span', { text });
-  return el('a', { text, href, target: '_blank', rel: 'noopener noreferrer' });
-}
-
 // ---------- data shaping ----------
 // buildings.csv: one row per site. site_images.csv: one row per photo. site_history.csv: chapters.
 function buildSites(rows, imgRows, histRows) {
@@ -88,6 +30,7 @@ function buildSites(rows, imgRows, histRows) {
       lat: toNum(r.lat), lng: toNum(r.lng),
       built: toYear(r.year_built), demolished: toYear(r.year_demolished),
       coordSource: r.coord_source, coordConfidence: r.coord_confidence || 'none',
+      featured: r.featured === 'yes',
       images: [], chapters: [], sources: r.source_url ? [r.source_url] : [],
     });
   }
@@ -127,14 +70,19 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '© OpenStreetMap contributors',
 }).addTo(map);
 
-let buildings = [], events = [];
+let buildings = [], events = [], perspectives = [], tips = [], links = [];
 const markers = new Map(); // name -> { marker, cls }
+const byName = name => buildings.find(x => x.name === name);
 
 // Pin shape/colour comes from the site type (t-building, t-mural, ...); status classes add the
-// demolished / unknown-year / selected looks on top.
-function pinIcon(type, cls, dx = 0) {
-  // dx shifts the drawn pin sideways (pixels) when several sites share one point; the data is unchanged.
-  return L.divIcon({ className: `pin t-${type} ${cls}`, html: '<i></i>', iconSize: [22, 22], iconAnchor: [11 - dx, 11] });
+// demolished / unknown-year / selected looks on top. Featured sites get a star badge.
+// (The icon HTML is a fixed string; no CSV text goes into it.)
+function pinIcon(b, cls) {
+  // b.dx shifts the drawn pin sideways (pixels) when several sites share one point; the data is unchanged.
+  const dx = b.dx || 0;
+  return L.divIcon({ className: `pin t-${b.type} ${cls}${b.featured ? ' featured' : ''}`,
+    html: b.featured ? '<i></i><b class="star" aria-hidden="true">★</b>' : '<i></i>',
+    iconSize: [22, 22], iconAnchor: [11 - dx, 11] });
 }
 
 function buildMarkers() {
@@ -150,9 +98,9 @@ function buildMarkers() {
   for (const group of spots.values()) group.forEach((b, i) => { b.dx = (i - (group.length - 1) / 2) * 24; });
   for (const b of buildings) {
     if (b.lat == null || b.lng == null) continue;
-    const m = L.marker([b.lat, b.lng], { icon: pinIcon(b.type, 'standing', b.dx), keyboard: true, title: b.name,
-      zIndexOffset: b.type === 'building' ? 0 : 200 });
-    m.bindTooltip(el('span', { text: `${b.name} (${b.type})` }), { direction: 'top', offset: [0, -10] }); // DOM node, not HTML string
+    const m = L.marker([b.lat, b.lng], { icon: pinIcon(b, 'standing'), keyboard: true, title: b.name,
+      zIndexOffset: b.featured ? 400 : b.type === 'building' ? 0 : 200 });
+    m.bindTooltip(el('span', { text: `${b.featured ? '★ ' : ''}${b.name} (${b.type}${b.featured ? ', featured' : ''})` }), { direction: 'top', offset: [0, -10] }); // DOM node, not HTML string
     m.on('click', () => selectBuilding(b));
     markers.set(b.name, { marker: m, cls: 'standing' });
   }
@@ -167,7 +115,7 @@ function renderMarkers() {
     const visible = state.campuses.has(b.campus) && state.types.has(b.type) &&
       (st === 'standing' || st === 'unknown' || (st === 'gone' && state.showDemolished));
     const cls = st + (state.selected === b ? ' sel' : '');
-    if (cls !== entry.cls) { entry.marker.setIcon(pinIcon(b.type, cls, b.dx)); entry.cls = cls; }
+    if (cls !== entry.cls) { entry.marker.setIcon(pinIcon(b, cls)); entry.cls = cls; }
     if (visible) { if (!map.hasLayer(entry.marker)) entry.marker.addTo(map); shown++; }
     else if (map.hasLayer(entry.marker)) entry.marker.remove();
   }
@@ -364,8 +312,72 @@ function historyWidget(b, bEvents) {
   return wrap;
 }
 
+// ----- perspectives, tips and connections (side panel) -----
+const LINK_LABEL = {
+  replaced_by: ['Replaced by', 'Replaced'], renamed_to: ['Became', 'Grew out of'], funded_with: ['Funded alongside', 'Funded alongside'],
+  same_project: ['Same project as', 'Same project as'], influenced: ['Possible connection to', 'Possible connection to'],
+  same_event: ['Same event as', 'Same event as'],
+};
+function siteLinks(b) {
+  return links.filter(l => l.from_site === b.name || l.to_site === b.name)
+    .map(l => ({ l, other: byName(l.from_site === b.name ? l.to_site : l.from_site), outgoing: l.from_site === b.name }))
+    .filter(x => x.other);
+}
+function extraSections(b) {
+  const out = [];
+  const ps = perspectives.filter(p => p.site_name === b.name);
+  const pl = el('ul', { className: 'plist' });
+  ps.forEach(p => pl.append(el('li', {},
+    el('span', { className: 'ptype', text: p.type.replace('_', ' ') }),
+    link(p.title, p.source_url),
+    el('span', { className: 'pby', text: ` · ${p.creator}${p.year ? ', ' + p.year : ''}` }),
+    el('p', { className: 'psum', text: p.summary }))));
+  out.push(el('h3', { className: 'sub', text: `Perspectives (${ps.length})` }),
+    ps.length ? pl : el('p', { className: 'muted', text: 'No public perspectives linked yet.' }));
+
+  const ts = tips.filter(t => t.site_name === b.name && t.tip);
+  const tl = el('ul', { className: 'tlist' });
+  ts.forEach(t => tl.append(el('li', {}, el('span', { text: t.tip + ' ' }),
+    el('span', { className: 'tby', text: `(${t.contributor_type}` }),
+    t.source_url ? document.createTextNode(', ') : null, t.source_url ? link('source', t.source_url) : null,
+    el('span', { className: 'tby', text: ')' }))));
+  out.push(el('h3', { className: 'sub', text: `Local tips (${ts.length})` }),
+    ts.length ? tl : el('p', { className: 'muted', text: 'No sourced tips yet.' }));
+
+  const ls = siteLinks(b);
+  const ll = el('ul', { className: 'llist' });
+  ls.forEach(({ l, other, outgoing }) => {
+    const label = (LINK_LABEL[l.link_type] || [l.link_type, l.link_type])[outgoing ? 0 : 1];
+    const go = el('button', { type: 'button', className: 'linkto', text: other.name });
+    go.addEventListener('click', () => { selectBuilding(other); if (other.lat != null) map.panTo([other.lat, other.lng]); });
+    ll.append(el('li', { className: 'lk lk-' + l.link_type },
+      el('span', { className: 'lklabel', text: `${label}${l.year ? ' (' + l.year + ')' : ''}: ` }), go,
+      el('p', { className: 'psum', text: l.explanation }),
+      el('p', { className: 'ev-src' }, document.createTextNode('Source: '), link('link', l.source_url))));
+  });
+  out.push(el('h3', { className: 'sub', text: `Connections (${ls.length})` }),
+    ls.length ? ll : el('p', { className: 'muted', text: 'No sourced connections yet.' }));
+  return out;
+}
+// Lines from the selected site to the sites it is linked with (dashed for "possible connection").
+const linkLayer = L.layerGroup().addTo(map);
+function drawLinks() {
+  linkLayer.clearLayers();
+  const b = state.selected;
+  if (!b || b.lat == null) return;
+  for (const { l, other } of siteLinks(b)) {
+    if (other.lat == null) continue;
+    const possible = l.link_type === 'influenced';
+    L.polyline([[b.lat, b.lng], [other.lat, other.lng]], {
+      color: possible ? '#7b3fa0' : '#1f1b16', weight: 3, opacity: 0.75, dashArray: possible ? '6 8' : null, interactive: true,
+    }).bindTooltip(el('span', { text: `${l.link_type.replace('_', ' ')}${possible ? ' (possible connection)' : ''}: ${other.name}` }), { sticky: true })
+      .addTo(linkLayer);
+  }
+}
+
 function renderPanel() {
   const b = state.selected;
+  drawLinks();
   if (!b) { panelBody.hidden = true; panelHint.hidden = false; return; }
   panelHint.hidden = true; panelBody.hidden = false;
   const y = state.year, st = statusAt(b, y);
@@ -398,7 +410,7 @@ function renderPanel() {
 
   panelBody.replaceChildren(
     close,
-    el('p', { className: 'campus', text: `${b.campus || 'Campus unknown'} · ${b.type}` }),
+    el('p', { className: 'campus', text: `${b.campus || 'Campus unknown'} · ${b.type}${b.featured ? ' · ★ featured' : ''}` }),
     el('h2', { text: b.name }),
     el('p', { className: 'years', text: years }),
     el('p', { className: 'status st-' + st, text: stLabel }),
@@ -407,6 +419,7 @@ function renderPanel() {
     loc,
     historyWidget(b, bEvents),
     gallery,
+    ...extraSections(b),
   );
 }
 
@@ -556,11 +569,100 @@ function placeMe(lat, lng, fly) {
   else meMarker = L.marker([lat, lng], { icon: personIcon, zIndexOffset: 1000, interactive: false }).addTo(map);
   if (fly) map.flyTo([lat, lng], 17);
 }
-document.getElementById('locate').addEventListener('click', () => {
-  if (!navigator.geolocation) { alert('Your browser does not support location.'); return; }
-  navigator.geolocation.getCurrentPosition(p => placeMe(p.coords.latitude, p.coords.longitude, true),
-    () => alert('Could not get your location.'));
+
+// ---------- nearby tour ----------
+// "Locate me" lists the 5 nearest mapped sites with straight-line distance and an estimated walk
+// (about 80 m a minute). "Start tour" steps through them in that order, opening each site's panel.
+// If location is blocked or unavailable, the visitor can pick a starting site instead.
+const WALK_M_PER_MIN = 80;
+const tour = { stops: [], i: -1 };
+const $ = id => document.getElementById(id);
+function distM(lat1, lng1, lat2, lng2) {
+  const R = 6371000, r = Math.PI / 180;
+  const a = Math.sin((lat2 - lat1) * r / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin((lng2 - lng1) * r / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+const fmtDist = m => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`;
+const fmtWalk = m => `about ${Math.max(1, Math.round(m / WALK_M_PER_MIN))} min walk`;
+function nearestTo(lat, lng, exclude, n) {
+  return buildings.filter(b => b.lat != null && b !== exclude)
+    .map(b => ({ b, d: distM(lat, lng, b.lat, b.lng) })).sort((a, c) => a.d - c.d).slice(0, n);
+}
+function showTour() { $('tour').hidden = false; openSheet(true); $('tour').scrollIntoView({ block: 'nearest' }); }
+function setTourStops(stops, msg) {
+  tour.stops = stops; tour.i = -1;
+  $('tourMsg').textContent = msg;
+  $('tourList').replaceChildren(...stops.map((s, i) => {
+    const btn = el('button', { type: 'button', className: 'linkto', text: s.b.name });
+    btn.addEventListener('click', () => goStop(i));
+    return el('li', {}, btn, el('span', { className: 'tdist', text: s.d == null ? ' · starting point' : ` · ${fmtDist(s.d)}, ${fmtWalk(s.d)}` }));
+  }));
+  $('tourStartBtn').hidden = stops.length === 0;
+  $('tourNav').hidden = true;
+  showTour();
+}
+function goStop(i) {
+  if (i < 0 || i >= tour.stops.length) return;
+  tour.i = i;
+  const b = tour.stops[i].b;
+  selectBuilding(b);
+  map.flyTo([b.lat, b.lng], Math.max(map.getZoom(), 17), { duration: 0.6 });
+  $('tourNav').hidden = false; $('tourStartBtn').hidden = true;
+  $('tourStep').textContent = `Stop ${i + 1} of ${tour.stops.length}: ${b.name}`;
+  $('tourPrev').disabled = i === 0;
+  $('tourNext').textContent = i === tour.stops.length - 1 ? 'Finish' : 'Next stop ▶';
+  [...$('tourList').children].forEach((li, k) => li.classList.toggle('current', k === i));
+}
+function endTour() {
+  tour.i = -1; $('tourNav').hidden = true; $('tourStartBtn').hidden = tour.stops.length === 0;
+  [...$('tourList').children].forEach(li => li.classList.remove('current'));
+}
+$('tourStartBtn').addEventListener('click', () => goStop(0));
+$('tourPrev').addEventListener('click', () => goStop(tour.i - 1));
+$('tourNext').addEventListener('click', () => (tour.i >= tour.stops.length - 1 ? endTour() : goStop(tour.i + 1)));
+$('tourEnd').addEventListener('click', endTour);
+function fillTourPicker() {
+  const sel = $('tourStart');
+  sel.replaceChildren(...buildings.filter(b => b.lat != null).sort((a, c) => a.name.localeCompare(c.name))
+    .map(b => el('option', { value: b.name, text: b.name })));
+}
+function offerPicker(reason) {
+  $('tourPick').hidden = false;
+  setTourStops([], `${reason} You can still take the tour: pick a starting site below.`);
+}
+$('tourUseStart').addEventListener('click', () => {
+  const start = byName($('tourStart').value);
+  if (!start) return;
+  const stops = [{ b: start, d: null }, ...nearestTo(start.lat, start.lng, start, 4)];
+  setTourStops(stops, `Starting at ${start.name}, then the 4 nearest sites (straight-line distance from the start; walking time at about 80 m a minute).`);
 });
+$('locate').addEventListener('click', () => {
+  $('tourPick').hidden = true;
+  if (!navigator.geolocation) { offerPicker('Your browser does not share location.'); return; }
+  $('tourMsg').textContent = 'Finding you…'; showTour();
+  navigator.geolocation.getCurrentPosition(p => {
+    const { latitude: lat, longitude: lng } = p.coords;
+    placeMe(lat, lng, true);
+    const stops = nearestTo(lat, lng, null, 5);
+    const far = stops.length && stops[0].d > 3000 ? ' You seem to be away from campus, so these are a long way off.' : '';
+    setTourStops(stops, `The 5 sites nearest to you (straight-line distance; walking time at about 80 m a minute; real routes are longer).${far}`);
+  }, err => {
+    const why = err && err.code === 1 ? 'Location permission was denied, so the tour can’t start from where you are.'
+      : 'Your location isn’t available right now.';
+    offerPicker(why);
+  }, { timeout: 10000, maximumAge: 60000 });
+});
+
+// Open a site's panel from a link like index.html#site=Old%20Queens (used by sources.html).
+function openFromHash() {
+  const m = /^#site=(.+)$/.exec(location.hash);
+  if (!m) return;
+  const b = byName(decodeURIComponent(m[1]));
+  if (!b) return;
+  selectBuilding(b);
+  if (b.lat != null) map.setView([b.lat, b.lng], 18);
+}
+window.addEventListener('hashchange', openFromHash);
 document.getElementById('inperson').addEventListener('click', e => {
   const btn = e.currentTarget, st = document.getElementById('ipstate');
   if (watchId === null) {
@@ -580,11 +682,13 @@ document.getElementById('inperson').addEventListener('click', e => {
   makeChecks('categoryFilters', CATEGORIES, state.categories);
   loadMemories(); // independent of the CSVs; runs in parallel
   try {
-    const [bRows, eRows, iRows, hRows] = await Promise.all([
+    const [bRows, eRows, iRows, hRows, pRows, tRows, lRows] = await Promise.all([
       loadCSV('data/buildings.csv'), loadCSV('data/events.csv'),
-      loadCSV('data/site_images.csv'), loadCSV('data/site_history.csv')]);
+      loadCSV('data/site_images.csv'), loadCSV('data/site_history.csv'),
+      loadCSV('data/perspectives.csv'), loadCSV('data/tips.csv'), loadCSV('data/site_links.csv')]);
     buildings = buildSites(bRows, iRows, hRows);
     events = eRows.filter(e => e.title || e.summary);
+    perspectives = pRows; tips = tRows; links = lRows;
   } catch (err) {
     console.error('Could not load data. Did you run build_site.py?', err);
     document.getElementById('panelHint').textContent = 'Could not load data files. Run python3 build_site.py, then reload.';
@@ -592,6 +696,8 @@ document.getElementById('inperson').addEventListener('click', e => {
   }
   buildMarkers();
   renderMissing();
+  fillTourPicker();
   setYear(MAX_YEAR);
+  openFromHash();
   window.addEventListener('resize', () => map.invalidateSize());
 })();

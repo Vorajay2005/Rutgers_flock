@@ -54,10 +54,11 @@ python3 data/check_buildings.py        # buildings.csv + site_images.csv (licens
 python3 data/check_events.py data/events.csv data/buildings.csv
 python3 data/check_site_history.py     # chapters: site names, year order, lifespan, sources, images
 python3 data/check_news.py data/news.csv data/buildings.csv
+python3 data/check_site_extras.py      # perspectives.csv, tips.csv, site_links.csv
 python3 build_site.py    # only needed for the python3 http.server option
 ```
 
-`./start.sh` runs all four validators before starting and stops if any of them reports an error.
+`./start.sh` runs all five validators before starting and stops if any of them reports an error.
 
 ### Data files
 
@@ -68,6 +69,11 @@ python3 build_site.py    # only needed for the python3 http.server option
 | `site_history.csv` | chapter | `year_start`/`year_end`, title, 1–3 sentence description, optional photo, source |
 | `events.csv` | event | `building_name` must match a site name exactly; empty = campus-wide |
 | `news.csv` | news item | `ongoing_group` ties multi-year stories together |
+| `perspectives.csv` | public article, blog, video, reflection or oral history about a site | link and summary in our own words only; never copied text |
+| `tips.csv` | one-sentence visitor tip | `contributor_type` (student, local, visitor, staff); `source_url` blank only if unsourced |
+| `site_links.csv` | connection between two sites | `link_type` (replaced_by, renamed_to, funded_with, same_project, influenced, same_event); "influenced" links are marked "Possible connection" |
+
+`featured` (yes/no) in `buildings.csv` marks the featured sites. The validators require each one to have coordinates, a photo, at least 2 events, 3 chapters and 1 perspective.
 
 Then restart `npm start` (or reload the page in the static option). `build_site.py` deletes and recreates `site/data/` every time, so don't edit files there by hand.
 
@@ -90,7 +96,14 @@ Then restart `npm start` (or reload the page in the static option). `build_site.
 - **Campus-wide events:** events with no site, for the selected year only. The box is hidden when there are none.
 - **Filters:** campus, site type and event category.
 - **Add a memory:** this opens a form in the side panel. Click the map to pin the spot, then submit.
-- **Locate me / In person:** these show where you are on the map. Your browser will ask for permission.
+- **Featured sites:** these have a gold star on their pin.
+- **Locate me and nearby tour:** "Locate me" shows where you are and lists the 5 nearest sites. Each one shows its straight-line distance and a walking estimate at about 80 m a minute; real routes are longer.
+  - "Start tour" steps through them in order and opens each site's panel.
+  - If location is denied or unavailable, the box says so and lets you pick a starting site instead.
+  - "In person" keeps your position updated as you walk.
+- **Perspectives, tips and connections:** these appear at the bottom of each site's panel. Selecting a site also draws lines to the sites it's connected to; "possible connection" lines are dashed.
+- **Trends** (`trends.html`): charts built from the CSVs, each with a plain-language reading and a table view.
+- **Sources** (`sources.html`): every domain cited and the rows that cite it, plus a completeness note for each decade.
 - **Phones:** on screens narrower than 700px, the side panel becomes a bottom sheet.
 
 ## Notes
@@ -99,3 +112,19 @@ Then restart `npm start` (or reload the page in the static option). `build_site.
 - If an image file is missing, a placeholder appears and the browser console shows a warning.
 - Summaries are written in our own words. Many dates come from a single source, so check the `notes` column in the CSVs before relying on a date.
 - The old `Frontend/` folder is no longer used by the server. Its memories list was copied to `data/memories.json`.
+
+## Memories: privacy and future uploads
+
+The "Add a memory" form saves only the title, text and map point you enter. A notice on the form says that memories are public and asks people not to include personal details about anyone.
+
+Photo or audio uploads are **not** supported. Adding them would need at least:
+
+- **Storage:** a place for the files outside the database, such as object storage or a disk volume. It would also need size and type limits (re-encoding images, stripping EXIF location data, a cap on audio length) and a backup and deletion plan.
+- **Moderation:** new uploads held for review before they appear, a way for visitors to report content, a removal process, and someone responsible for doing it. Automated checks can help but don't replace review.
+- **Consent:**
+  - The uploader confirms they own or have the right to share the file.
+  - Anyone identifiable in a photo or recording must have agreed to it being shared.
+  - Uploaders need a clear license choice for what they share.
+  - They need a way to withdraw a memory later.
+  - People under 18 need extra care.
+- **Accessibility and abuse:** captions or transcripts for audio, alt text for photos, rate limiting, and spam protection.

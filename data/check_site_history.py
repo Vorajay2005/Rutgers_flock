@@ -63,7 +63,8 @@ counts = {}
 for r in rows: counts[r["site_name"]] = counts.get(r["site_name"], 0) + 1
 for n in sites:
     c = counts.get(n, 0)
-    if c < 3: warns.append(f"[{n}]: {c} chapter(s) (target is 3 where sources exist)")
+    if c < 3 and sites[n].get("featured") == "yes": errs.append(f"featured site '{n}' has {c} chapter(s); needs at least 3")
+    elif c < 3: warns.append(f"[{n}]: {c} chapter(s) (target is 3 where sources exist)")
 for e in errs: print("ERROR", e)
 for w in warns: print("warn ", w)
 print(f"{len(rows)} chapters for {len(counts)} sites, {len(errs)} errors, {len(warns)} warnings")

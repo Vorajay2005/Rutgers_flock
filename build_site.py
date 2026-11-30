@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "data"
 OUT = ROOT / "site" / "data"
-FILES = ["buildings.csv", "events.csv", "site_images.csv", "site_history.csv", "news.csv", "memories.json"]
+FILES = ["buildings.csv", "events.csv", "site_images.csv", "site_history.csv", "news.csv", "perspectives.csv", "tips.csv", "site_links.csv", "memories.json"]
 
 
 def main() -> int:

@@ -104,7 +104,7 @@ app.post('/api/memories', (req, res) => {
 // Only these data files are exposed (not the validator scripts).
 // Tells the page the memories API is available (build_site.py writes {"api": false} for static hosting).
 app.get('/data/mode.json', (_req, res) => res.set('Cache-Control', 'no-store').json({ api: true }));
-for (const f of ['buildings.csv', 'events.csv', 'site_images.csv', 'site_history.csv', 'news.csv', 'memories.json']) {
+for (const f of ['buildings.csv', 'events.csv', 'site_images.csv', 'site_history.csv', 'news.csv', 'perspectives.csv', 'tips.csv', 'site_links.csv', 'memories.json']) {
   app.get('/data/' + f, (_req, res) => res.sendFile(path.join(DATA_DIR, f), { headers: { 'Cache-Control': 'no-store' } }));
 }
 app.use('/data/images', express.static(path.join(DATA_DIR, 'images')));
