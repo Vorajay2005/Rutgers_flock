@@ -5,7 +5,7 @@
   "outputDirectory": "public",
   "functions": {
     "api/index.js": {
-      "includeFiles": "{backend/admin/**,backend/moderation/**,data/buildings.csv}",
+      "includeFiles": "{backend/admin/**,backend/moderation/**,data/buildings.csv,data/memories.json}",
       "maxDuration": 300
     }
   },

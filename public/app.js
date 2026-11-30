@@ -517,7 +517,8 @@ function memoryPopup(m, key, pending) {
     pending ? el('p', { className: 'badge-pending', text: 'Pending review · only you can see this until a moderator approves it' }) : null,
     el('b', { text: String(m.where || '') }),
     meta ? el('p', { className: 'memmeta', text: meta }) : null,
-    el('p', { text: String(m.description || '') }));
+    el('p', { text: String(m.description || '') }),
+    pending && m.pending_photos ? el('p', { className: 'memmeta', text: `${m.pending_photos} photo${m.pending_photos === 1 ? '' : 's'} waiting for review` }) : null);
   (m.photos || []).forEach((u, i) => {
     const src = safeUrl(u);
     if (!src) return;
@@ -715,8 +716,8 @@ descBox.addEventListener('input', () => { document.getElementById('memCountChars
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
 const MAX_INPUT_MB = 30;                    // originals up to this size are accepted for shrinking
 const MAX_PHOTO_WIDTH = 1600;
-const PER_PHOTO_MAX = 1.15 * 1048576;       // each shrunk photo
-const TOTAL_BUDGET = 3.5 * 1048576;         // all photos together (Vercel rejects requests over 4.5 MB)
+const PER_PHOTO_MAX = 400 * 1024;           // each shrunk photo (keeps Redis storage low)
+const TOTAL_BUDGET = 1.5 * 1048576;         // all photos together; Vercel rejects requests over 4.5 MB
 let shrunkPhotos = [], photoProblem = '', shrinking = null;
 const fmtSize = n => n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`;
 async function decodePhoto(file) {
@@ -735,19 +736,23 @@ async function shrinkPhoto(file) {
   const img = await decodePhoto(file);
   const w = img.width || img.naturalWidth, h = img.height || img.naturalHeight;
   if (!w || !h) throw new Error('empty image');
-  const scale = Math.min(1, MAX_PHOTO_WIDTH / w);
-  const c = document.createElement('canvas');
-  c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); // transparent PNGs get a white background
-  ctx.drawImage(img, 0, 0, c.width, c.height);
-  if (img.close) img.close();
-  let blob = null;
-  for (const q of [0.8, 0.7, 0.6]) {
-    blob = await canvasToBlob(c, 'image/jpeg', q);
-    if (blob && blob.size <= PER_PHOTO_MAX) break;
+  let result = null;
+  // quality 0.8 first; if the photo is still over 400 KB, lower the quality, then the size
+  for (const maxW of [MAX_PHOTO_WIDTH, 1280, 1024]) {
+    const scale = Math.min(1, maxW / w);
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); // transparent PNGs get a white background
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    for (const q of [0.8, 0.7, 0.6, 0.5]) {
+      const blob = await canvasToBlob(c, 'image/jpeg', q);
+      result = { blob, width: c.width, height: c.height };
+      if (blob && blob.size <= PER_PHOTO_MAX) { if (img.close) img.close(); return result; }
+    }
   }
-  return { blob, width: c.width, height: c.height };
+  if (img.close) img.close();
+  return result;
 }
 function photoFail(msg) {
   photoProblem = msg; shrunkPhotos = [];

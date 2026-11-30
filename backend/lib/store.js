@@ -2,8 +2,8 @@
 //
 // Two interchangeable backends with the same async interface:
 //   - local (default): SQLite file backend/memories.db + photo files in backend/uploads/
-//   - supabase: used when SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are set
-//     (Postgres table + private Storage bucket; schema in backend/supabase/schema.sql)
+//   - redis: Upstash Redis, used when KV_REST_API_URL + KV_REST_API_TOKEN (set by Vercel's Upstash
+//     integration) or UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN are present
 //
 // A memory row: id, title (the "where" text), text (description), lat, lng, created_at,
 // site_name, when_text, display_name, status ('approved' | 'pending' | 'rejected'),
@@ -100,64 +100,135 @@ export function localStore({ dbFile, uploadDir, seedFile }) {
     },
     async readLog(limit) { return db.prepare('SELECT * FROM moderation_log ORDER BY id DESC LIMIT ?').all(limit); },
     async counts() { return db.prepare("SELECT status, SUM(reported) reported, COUNT(*) n FROM memories GROUP BY status").all(); },
+    async photoUsage() {
+      const files = fs.readdirSync(uploadDir).filter(f => f.endsWith('.webp'));
+      return { count: files.length, bytes: files.reduce((n, f) => n + fs.statSync(path.join(uploadDir, f)).size, 0) };
+    },
     async putPhoto(key, buf) { fs.writeFileSync(safeKey(key), buf, { flag: 'wx' }); },
     async getPhoto(key) { const p = safeKey(key); return fs.existsSync(p) ? fs.readFileSync(p) : null; },
     async deletePhoto(key) { try { fs.unlinkSync(safeKey(key)); } catch { /* already gone */ } },
   };
 }
 
-// ------------------------------------------------------------- supabase ----
-// Talks to Supabase's REST (PostgREST) and Storage APIs with the service-role key, which stays on the
-// server. Tables and the private bucket are described in backend/supabase/schema.sql.
-export function supabaseStore({ url, key, bucket }) {
+// ---------------------------------------------------------------- redis ----
+// Upstash Redis over its REST API (plain fetch, no SDK). The URL and token stay on the server.
+// Keys (all prefixed "tom:"):
+//   nextid            counter for memory ids
+//   mem:<id>          one memory as JSON
+//   ids               sorted set of all memory ids
+//   photo:<uuid>.webp one photo, base64 (never reachable at a public URL: only via the app's routes)
+//   photos:count/bytes running totals used for the storage cap
+//   log               moderation log (newest first, trimmed to 2000 entries)
+//   seed:<hash>       guards each seeded memory so seeding can never duplicate
+export function redisStore({ url, token, seedFile }) {
   const base = url.replace(/\/$/, '');
-  const H = { apikey: key, Authorization: `Bearer ${key}` };
-  async function rest(method, q, body, extra = {}) {
-    const r = await fetch(`${base}/rest/v1/${q}`, { method, headers: { ...H, 'Content-Type': 'application/json', ...extra }, body: body ? JSON.stringify(body) : undefined });
-    if (!r.ok) throw new Error(`Supabase ${method} ${q.split('?')[0]}: HTTP ${r.status}`);
-    return r.status === 204 ? null : r.json();
+  const H = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const K = s => `tom:${s}`;
+  async function cmd(...args) {
+    const r = await fetch(base, { method: 'POST', headers: H, body: JSON.stringify(args), signal: AbortSignal.timeout(10000) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) throw new Error(`Redis ${args[0]}: ${r.ok ? 'command failed' : 'HTTP ' + r.status}`);
+    return j.result;
   }
-  const one = a => (Array.isArray(a) ? a[0] : a) || null;
-  const fix = r => r && ({ ...r, flags: r.flags || [], photos: r.photos || [] });
+  async function pipe(cmds) {
+    if (!cmds.length) return [];
+    const r = await fetch(`${base}/pipeline`, { method: 'POST', headers: H, body: JSON.stringify(cmds), signal: AbortSignal.timeout(15000) });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !Array.isArray(j) || j.some(x => x.error)) throw new Error(`Redis pipeline: ${r.ok ? 'command failed' : 'HTTP ' + r.status}`);
+    return j.map(x => x.result);
+  }
+  const parse = s => { try { const m = JSON.parse(s); return { ...m, flags: m.flags || [], photos: m.photos || [], reported: !!m.reported }; } catch { return null; } };
   const safeKey = k => { if (!/^[a-f0-9-]{36}\.webp$/.test(k)) throw new Error('bad photo key'); return k; };
+  async function all() {
+    const ids = await cmd('ZRANGE', K('ids'), 0, -1);
+    const out = [];
+    for (let i = 0; i < ids.length; i += 200) {
+      const vals = await cmd('MGET', ...ids.slice(i, i + 200).map(id => K(`mem:${id}`)));
+      vals.forEach(v => { const m = v && parse(v); if (m) out.push(m); });
+    }
+    return out.sort((a, b) => a.id - b.id);
+  }
+  async function insertRaw(m) {
+    const id = await cmd('INCR', K('nextid'));
+    const rec = { reported: false, report_count: 0, reviewed_at: null, flags: [], photos: [], ...m, id, created_at: new Date().toISOString() };
+    await pipe([['SET', K(`mem:${id}`), JSON.stringify(rec)], ['ZADD', K('ids'), id, String(id)]]);
+    return parse(JSON.stringify(rec));
+  }
+  // Seed the original public memories once. SET ... NX per memory makes re-runs and parallel cold starts safe.
+  async function seed() {
+    if (!seedFile || await cmd('GET', K('meta:seeded'))) return;
+    const fs = await import('node:fs'); const crypto = await import('node:crypto');
+    let list = [];
+    try { list = JSON.parse(fs.readFileSync(seedFile, 'utf8')); } catch { return; }
+    let added = 0;
+    for (const m of list) {
+      const lat = Number(m.lat), lng = Number(m.lng), title = String(m.title || '').trim(), text = String(m.text || '').trim();
+      if (!title || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      const h = crypto.createHash('sha256').update(`${title}|${lat.toFixed(6)}|${lng.toFixed(6)}|${text}`).digest('hex').slice(0, 32);
+      if (await cmd('SET', K(`seed:${h}`), '1', 'NX') !== 'OK') continue;   // already seeded
+      await insertRaw({ title, text, lat, lng, site_name: null, when_text: null, display_name: 'Anonymous', status: 'approved', source: 'seed' });
+      added++;
+    }
+    await cmd('SET', K('meta:seeded'), `${added} ${new Date().toISOString()}`);
+  }
+  let ready = null;
+  const init = () => (ready ||= seed().catch(e => { ready = null; throw e; }));
+  const OK = new Set(['status', 'reported', 'report_count', 'flags', 'photos', 'reviewed_at']);
   return {
-    kind: 'supabase',
-    async insert(m) { return fix(one(await rest('POST', 'memories', m, { Prefer: 'return=representation' }))); },
-    async get(id) { return fix(one(await rest('GET', `memories?id=eq.${Number(id)}&select=*`))); },
-    async listPublic() { return (await rest('GET', 'memories?status=eq.approved&reported=is.false&order=id.asc&select=*')).map(fix); },
-    async listQueue() { return (await rest('GET', 'memories?or=(status.eq.pending,reported.is.true)&order=reported.desc,id.desc&select=*')).map(fix); },
-    async listRecent(limit) { return (await rest('GET', `memories?status=neq.pending&reported=is.false&order=reviewed_at.desc.nullslast,created_at.desc&limit=${Number(limit)}&select=*`)).map(fix); },
-    async update(id, fields) { return fix(one(await rest('PATCH', `memories?id=eq.${Number(id)}`, fields, { Prefer: 'return=representation' }))); },
-    async remove(id) { await rest('DELETE', `memories?id=eq.${Number(id)}`); },
-    async log(entry) { await rest('POST', 'moderation_log', { memory_id: entry.memory_id ?? null, action: entry.action, reason: entry.reason ?? null, actor: entry.actor }); },
-    async readLog(limit) { return rest('GET', `moderation_log?order=id.desc&limit=${Number(limit)}&select=*`); },
+    kind: 'redis',
+    async insert(m) { await init(); return insertRaw(m); },
+    async get(id) { await init(); const v = await cmd('GET', K(`mem:${Number(id)}`)); return v ? parse(v) : null; },
+    async listPublic() { await init(); return (await all()).filter(m => m.status === 'approved' && !m.reported); },
+    async listQueue() { await init(); return (await all()).filter(m => m.status === 'pending' || m.reported).sort((a, b) => (b.reported - a.reported) || (b.id - a.id)); },
+    async listRecent(limit) {
+      await init();
+      return (await all()).filter(m => m.status !== 'pending' && !m.reported)
+        .sort((a, b) => String(b.reviewed_at || b.created_at).localeCompare(String(a.reviewed_at || a.created_at))).slice(0, limit);
+    },
+    async update(id, fields) {
+      if (!Object.keys(fields).length || Object.keys(fields).some(c => !OK.has(c))) throw new Error('update: unexpected column');
+      const cur = await this.get(id);
+      if (!cur) return null;
+      const next = { ...cur, ...fields };
+      await cmd('SET', K(`mem:${cur.id}`), JSON.stringify(next));
+      return next;
+    },
+    async remove(id) { await pipe([['DEL', K(`mem:${Number(id)}`)], ['ZREM', K('ids'), String(Number(id))]]); },
+    async log(entry) {
+      const rec = { at: new Date().toISOString().replace('T', ' ').slice(0, 19), memory_id: entry.memory_id ?? null, action: entry.action, reason: entry.reason ?? null, actor: entry.actor };
+      await pipe([['LPUSH', K('log'), JSON.stringify(rec)], ['LTRIM', K('log'), 0, 1999]]);
+    },
+    async readLog(limit) { return (await cmd('LRANGE', K('log'), 0, Number(limit) - 1)).map(s => { try { return JSON.parse(s); } catch { return null; } }).filter(Boolean); },
     async counts() {
-      const all = await rest('GET', 'memories?select=status,reported');
       const m = new Map();
-      for (const r of all) { const e = m.get(r.status) || { status: r.status, reported: 0, n: 0 }; e.n++; if (r.reported) e.reported++; m.set(r.status, e); }
+      for (const r of await all()) { const e = m.get(r.status) || { status: r.status, reported: 0, n: 0 }; e.n++; if (r.reported) e.reported++; m.set(r.status, e); }
       return [...m.values()];
     },
-    async putPhoto(k, buf) {
-      const r = await fetch(`${base}/storage/v1/object/${bucket}/${safeKey(k)}`, { method: 'POST', headers: { ...H, 'Content-Type': 'image/webp' }, body: buf });
-      if (!r.ok) throw new Error(`Supabase storage upload: HTTP ${r.status}`);
+    async photoUsage() {
+      const [c, b] = await cmd('MGET', K('photos:count'), K('photos:bytes'));
+      return { count: Number(c) || 0, bytes: Number(b) || 0 };
     },
-    async getPhoto(k) {
-      const r = await fetch(`${base}/storage/v1/object/${bucket}/${safeKey(k)}`, { headers: H });
-      return r.ok ? Buffer.from(await r.arrayBuffer()) : null;
+    async putPhoto(key, buf) {
+      const b64 = buf.toString('base64');
+      const [set] = await pipe([['SET', K(`photo:${safeKey(key)}`), b64, 'NX']]);
+      if (set !== 'OK') throw new Error('photo key collision');
+      await pipe([['INCR', K('photos:count')], ['INCRBY', K('photos:bytes'), b64.length]]);
     },
-    async deletePhoto(k) {
-      await fetch(`${base}/storage/v1/object/${bucket}`, { method: 'DELETE', headers: { ...H, 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: [safeKey(k)] }) });
+    async getPhoto(key) { const v = await cmd('GET', K(`photo:${safeKey(key)}`)); return v ? Buffer.from(v, 'base64') : null; },
+    async deletePhoto(key) {
+      const [len, del] = await pipe([['STRLEN', K(`photo:${safeKey(key)}`)], ['DEL', K(`photo:${key}`)]]);
+      if (del) await pipe([['DECR', K('photos:count')], ['DECRBY', K('photos:bytes'), Number(len) || 0]]);
     },
   };
 }
 
 export function createStore(dir, seedFile) {
-  const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_BUCKET } = process.env;
-  if (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) {
-    return supabaseStore({ url: SUPABASE_URL, key: SUPABASE_SERVICE_ROLE_KEY, bucket: SUPABASE_BUCKET || 'memory-photos' });
-  }
+  // Vercel's Upstash integration sets KV_REST_API_URL / KV_REST_API_TOKEN; Upstash's own names also work.
+  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (url && token) return redisStore({ url, token, seedFile });
   if (process.env.VERCEL) {
-    throw new Error('On Vercel, memories need hosted storage: set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (local files cannot be saved there).');
+    throw new Error('On Vercel, memories need hosted storage: connect Upstash Redis (it sets KV_REST_API_URL and KV_REST_API_TOKEN). Local files cannot be saved there.');
   }
   return localStore({ dbFile: path.join(dir, 'memories.db'), uploadDir: path.join(dir, 'uploads'), seedFile });
 }
